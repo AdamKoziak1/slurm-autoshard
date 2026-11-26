@@ -1,0 +1,50 @@
+cluster_name = "hetero-ml-cluster"
+
+[mainframe]
+hostname = "slurm-ctrl"
+control_addr = "10.0.0.10"
+shared_dir = "/shared"
+archive_dir = "/archive"
+state_db = "~/.local/share/slurm-autoshard/profiles.sqlite3"
+events_log = "~/.local/share/slurm-autoshard/events.jsonl"
+
+[profiler]
+shards_per_gpu = 100
+warmup_seconds = 180
+sample_window_seconds = 60
+sample_interval_seconds = 5
+target_max_sm_util_pct = 85.0
+vram_headroom_fraction = 0.88
+
+[[workers]]
+name = "node-turing-01"
+addr = "10.0.0.11"
+gpu_model = "t4"
+gpu_count = 4
+vram_mb = 16384
+cpus = 16
+real_memory_mb = 64000
+features = ["turing", "vram16"]
+weight = 10
+
+[[workers]]
+name = "node-ampere-01"
+addr = "10.0.0.12"
+gpu_model = "a10g"
+gpu_count = 4
+vram_mb = 24576
+cpus = 32
+real_memory_mb = 128000
+features = ["ampere", "bf16", "vram24"]
+weight = 20
+
+[[workers]]
+name = "node-ampere-02"
+addr = "10.0.0.13"
+gpu_model = "a100"
+gpu_count = 4
+vram_mb = 81920
+cpus = 64
+real_memory_mb = 256000
+features = ["ampere", "bf16", "vram80"]
+weight = 30

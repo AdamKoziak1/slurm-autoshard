@@ -1,0 +1,22 @@
+name = "example_train_sweep"
+command = "train.py --config base --batch-size 256"
+seeds = [0, 1, 2, 3, 4]
+runtime_type = "uv"
+runtime_path = "/path/to/project/.venv"
+workdir = "/path/to/project"
+time_limit = "12:00:00"
+env_files = ["~/.experiment_env"]
+
+[fingerprint]
+project = "my_project"
+model_size = "medium"
+env_backend = "sim_v1"
+batch_or_train_ratio = "256"
+dtype = "bfloat16"
+
+[env]
+# Framework- or tracker-specific variables belong in your sweep TOML, not the scheduler library.
+# Available runtime shell variables: $SWEEP_NAME, $SEED, $SHARED_DIR, $RUN_SCRATCH_DIR
+EXPERIMENT_GROUP = "$SWEEP_NAME"
+RUN_NAME = "${SWEEP_NAME}_seed${SEED}"
+RUN_OUTPUT_DIR = "$RUN_SCRATCH_DIR"

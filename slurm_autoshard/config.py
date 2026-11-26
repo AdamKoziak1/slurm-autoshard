@@ -1,0 +1,125 @@
+"""Declarative cluster topology and policy configuration (`cluster.toml`)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from . import _toml as tomllib
+
+
+@dataclass(frozen=True)
+class MainframeConfig:
+    """Control-plane node running slurmctld, the SQLite profile cache, and NFS exports."""
+
+    hostname: str = "mainframe"
+    control_addr: str = "127.0.0.1"
+    shared_dir: str = "/shared"
+    archive_dir: str = "/archive"
+    state_db: str = "~/.local/share/slurm-autoshard/profiles.sqlite3"
+    events_log: str = "~/.local/share/slurm-autoshard/events.jsonl"
+    slurm_user: str = "slurm"
+    def_mem_per_cpu_mb: int | None = None
+    srun_port_range: str = "60001-63000"
+
+
+@dataclass(frozen=True)
+class ProfilerConfig:
+    """Parameters governing post-JIT NVML telemetry sampling and GPU shard sizing."""
+
+    shards_per_gpu: int = 100
+    warmup_seconds: int = 180
+    sample_window_seconds: int = 60
+    sample_interval_seconds: int = 5
+    target_max_sm_util_pct: float = 85.0
+    vram_headroom_fraction: float = 0.88
+    cpu_headroom_multiplier: float = 1.25
+    min_cpus_per_run: int = 2
+    min_mem_gb_per_run: int = 6
+    max_concurrent_per_gpu: int = 4
+
+
+@dataclass(frozen=True)
+class WorkerNodeConfig:
+    """A heterogeneous GPU compute node managed by Slurm."""
+
+    name: str
+    addr: str
+    gpu_model: str
+    gpu_count: int
+    vram_mb: int
+    cpus: int
+    real_memory_mb: int
+    features: tuple[str, ...] = field(default_factory=tuple)
+    weight: int = 10
+
+    @property
+    def total_shards(self) -> int:
+        return self.gpu_count * 100
+
+
+@dataclass(frozen=True)
+class ClusterConfig:
+    """Complete cluster configuration loaded from a site-specific `cluster.toml`."""
+
+    cluster_name: str
+    mainframe: MainframeConfig
+    profiler: ProfilerConfig
+    workers: tuple[WorkerNodeConfig, ...]
+
+    @classmethod
+    def from_toml(cls, path: str | Path) -> "ClusterConfig":
+        raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
+        return cls.from_dict(raw)
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any]) -> "ClusterConfig":
+        mf_raw = raw.get("mainframe", {})
+        prof_raw = raw.get("profiler", {})
+        workers_raw = raw.get("workers", [])
+
+        def_mem_raw = mf_raw.get("def_mem_per_cpu_mb")
+        mainframe = MainframeConfig(
+            hostname=mf_raw.get("hostname", "mainframe"),
+            control_addr=mf_raw.get("control_addr", "127.0.0.1"),
+            shared_dir=mf_raw.get("shared_dir", "/shared"),
+            archive_dir=mf_raw.get("archive_dir", "/archive"),
+            state_db=mf_raw.get("state_db", "~/.local/share/slurm-autoshard/profiles.sqlite3"),
+            events_log=mf_raw.get("events_log", "~/.local/share/slurm-autoshard/events.jsonl"),
+            slurm_user=mf_raw.get("slurm_user", "slurm"),
+            def_mem_per_cpu_mb=int(def_mem_raw) if def_mem_raw is not None else None,
+            srun_port_range=mf_raw.get("srun_port_range", "60001-63000"),
+        )
+        profiler = ProfilerConfig(
+            shards_per_gpu=int(prof_raw.get("shards_per_gpu", 100)),
+            warmup_seconds=int(prof_raw.get("warmup_seconds", 180)),
+            sample_window_seconds=int(prof_raw.get("sample_window_seconds", 60)),
+            sample_interval_seconds=int(prof_raw.get("sample_interval_seconds", 5)),
+            target_max_sm_util_pct=float(prof_raw.get("target_max_sm_util_pct", 85.0)),
+            vram_headroom_fraction=float(prof_raw.get("vram_headroom_fraction", 0.88)),
+            cpu_headroom_multiplier=float(prof_raw.get("cpu_headroom_multiplier", 1.25)),
+            min_cpus_per_run=int(prof_raw.get("min_cpus_per_run", 2)),
+            min_mem_gb_per_run=int(prof_raw.get("min_mem_gb_per_run", 6)),
+            max_concurrent_per_gpu=int(prof_raw.get("max_concurrent_per_gpu", 4)),
+        )
+        workers = tuple(
+            WorkerNodeConfig(
+                name=w["name"],
+                addr=w.get("addr", w["name"]),
+                gpu_model=w["gpu_model"],
+                gpu_count=int(w["gpu_count"]),
+                vram_mb=int(w["vram_mb"]),
+                cpus=int(w["cpus"]),
+                real_memory_mb=int(w["real_memory_mb"]),
+                features=tuple(w.get("features", [])),
+                weight=int(w.get("weight", 10)),
+            )
+            for w in workers_raw
+        )
+        return cls(
+            cluster_name=raw.get("cluster_name", "hetero-ml-cluster"),
+            mainframe=mainframe,
+            profiler=profiler,
+            workers=workers,
+        )

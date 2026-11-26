@@ -1,0 +1,38 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "slurm-autoshard"
+version = "0.1.0"
+description = "Auto-Profiling GPU Shard & Experiment Orchestrator for Heterogeneous Slurm ML Clusters"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.8"
+authors = [
+  { name = "Adam Koziak" }
+]
+keywords = ["slurm", "gpu", "sharding", "nvml", "machine-learning", "hpc", "scheduler"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+  "Topic :: System :: Distributed Computing",
+]
+
+[project.urls]
+Homepage = "https://github.com/AdamKoziak1/slurm-autoshard"
+Repository = "https://github.com/AdamKoziak1/slurm-autoshard"
+Issues = "https://github.com/AdamKoziak1/slurm-autoshard/issues"
+
+[project.scripts]
+sq = "slurm_autoshard.cli:main"
+slurm-autoshard = "slurm_autoshard.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["slurm_autoshard*"]

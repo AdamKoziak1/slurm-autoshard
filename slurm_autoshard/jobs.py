@@ -82,6 +82,10 @@ class RunSpec:
     progress_cmd: Optional[str] = None  # prints a number for the state in $SQ_STATE_DIR; default: newest mtime
     best: Optional[BestSpec] = None
     max_retries: int = 2  # requeues after a failed attempt
+    # Stall watchdog: when stall_file (relative to the run dir) has not been modified for stall_seconds while the
+    # command runs, the command is stopped and the attempt counts as a failure (snapshot, then requeue).
+    stall_file: Optional[str] = None
+    stall_seconds: int = 0  # 0 = off
     cleanup_local: bool = False  # delete the local dir after a successful, archived run
     env_files: Tuple[str, ...] = ()
     env: Tuple[Tuple[str, str], ...] = ()
@@ -147,6 +151,10 @@ class RunSpec:
         for key, _ in self.env:
             if not _ENV_KEY_RE.match(key):
                 raise ValueError(f"Invalid environment variable name: {key!r}")
+        if self.stall_seconds < 0:
+            raise ValueError("stall_seconds must be >= 0")
+        if self.stall_seconds and not self.stall_file:
+            raise ValueError("stall_seconds needs stall_file")
         if self.best is not None:
             src = self.best_source
             if src is None or src not in self.local_subdirs:

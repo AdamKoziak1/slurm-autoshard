@@ -48,7 +48,7 @@ class Supervisor:
         self.node = socket.gethostname().split(".")[0]
         self._log_stream = log or sys.stderr
         self.child: Optional[subprocess.Popen] = None
-        self.stop_reason: Optional[str] = None  # "signal" | "time_limit"
+        self.stop_reason: Optional[str] = None  # "signal" | "time_limit" | "stall"
         self.child_exited = False
         self.best_value: Optional[float] = None
         self.best_dirty = False
@@ -409,6 +409,20 @@ class Supervisor:
             self.log(f"received signal {signum}: stopping the command ({self.stop_reason})")
         self._signal_child(signal.SIGTERM)
 
+    # ------------------------------------------------------------------ stall watchdog
+    def stalled_for(self, since: float) -> Optional[float]:
+        """Seconds the stall file has gone unmodified (counted from `since` at the latest), if over the limit."""
+        s = self.spec
+        if not s.stall_seconds or not s.stall_file:
+            return None
+        ref = since
+        try:
+            ref = max(ref, (self.run_dir / s.stall_file).stat().st_mtime)
+        except OSError:
+            pass
+        idle = _now() - ref
+        return idle if idle > s.stall_seconds else None
+
     # ------------------------------------------------------------------ requeue
     def _slurm_job_ref(self) -> Optional[str]:
         arr, task = os.environ.get("SLURM_ARRAY_JOB_ID"), os.environ.get("SLURM_ARRAY_TASK_ID")
@@ -450,7 +464,7 @@ class Supervisor:
 
         self.child = subprocess.Popen(["bash", "-c", self._child_script()], env=self._child_env(attempt),
                                       start_new_session=True)
-        last_snap = last_poll = _now()
+        started_at = last_snap = last_poll = _now()
         term_sent_at: Optional[float] = None
         while True:
             try:
@@ -464,6 +478,13 @@ class Supervisor:
                 term_sent_at = term_sent_at or now
                 if now - term_sent_at > s.term_grace_seconds:
                     self._signal_child(signal.SIGKILL)
+                continue
+            idle = self.stalled_for(started_at)
+            if idle is not None:
+                self.stop_reason = "stall"
+                self.log(f"stall: {s.stall_file} unchanged for {idle:.0f}s (limit {s.stall_seconds}s); stopping")
+                self.event("stall", file=s.stall_file, idle_seconds=round(idle))
+                self._signal_child(signal.SIGTERM)
                 continue
             if s.best is not None and now - last_poll >= s.poll_seconds:
                 last_poll = now
@@ -503,7 +524,8 @@ class Supervisor:
             return rc or 143
 
         failures += 1
-        self.event("fail", attempt=attempt, exit_code=rc, failures=failures)
+        self.event("fail", attempt=attempt, exit_code=rc, failures=failures,
+                   **({"reason": "stall"} if self.stop_reason == "stall" else {}))
         if failures <= s.max_retries:
             self.save_state(status="requeued", exit_code=rc, failures=failures)
             if self.requeue(f"exit code {rc}, failure {failures}/{s.max_retries}"):

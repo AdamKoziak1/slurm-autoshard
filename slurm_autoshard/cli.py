@@ -188,6 +188,8 @@ def _run_settings_from_args(args: argparse.Namespace) -> dict:
         "local_subdirs": args.local_subdir or None,
         "snapshot_every": args.snapshot_every,
         "max_retries": args.max_retries,
+        "stall_file": args.stall_file,
+        "stall_seconds": args.stall_seconds,
         "shards": args.shards,
         "gres": args.gres,
         "cpus": args.cpus,
@@ -468,6 +470,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--local-subdir", action="append", help="Run-dir subdir kept on local disk (repeatable)")
     p_run.add_argument("--snapshot-every", type=int, help="Seconds between copies of local state to <run>/last")
     p_run.add_argument("--max-retries", type=int)
+    p_run.add_argument("--stall-file", help="Run-dir file the command keeps writing (e.g. metrics.jsonl)")
+    p_run.add_argument("--stall-seconds", type=int,
+                       help="Stop and requeue as a failure when --stall-file is unchanged this long (0 = off)")
     p_run.add_argument("--shards", type=int, help="gres/shard count (100 = one whole GPU)")
     p_run.add_argument("--gres", help="Explicit --gres (overrides --shards), e.g. gpu:1")
     p_run.add_argument("--cpus", type=int)

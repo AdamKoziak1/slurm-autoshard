@@ -273,6 +273,26 @@ class TestSupervisor(RunTestBase):
         self.assertIn("periodic", reasons)
         self.assertEqual(reasons[-1], "exit")
 
+    def test_stall_watchdog_stops_a_silent_command_as_a_failure(self) -> None:
+        spec = self.spec(stall_file="scores.jsonl", stall_seconds=2, term_grace_seconds=2, max_retries=1)
+        t0 = time.time()
+        rc = self.run_sup(spec, STEPS=3, DELAY=30)  # writes step 1, then goes quiet
+        self.assertLess(time.time() - t0, 20)
+        self.assertNotEqual(rc, 0)
+        st = self.state(spec)
+        self.assertEqual((st["status"], st["failures"]), ("failed", 1))  # outside Slurm nothing can requeue
+        events = [json.loads(l) for l in (spec.run_dir / ".sq" / "events.jsonl").read_text().splitlines()]
+        self.assertIn("stall", [e["event"] for e in events])
+        self.assertEqual([e.get("reason") for e in events if e["event"] == "fail"], ["stall"])
+        self.assertEqual((spec.run_dir / "last" / "ckpt" / "latest").read_text(), "1")
+
+    def test_stall_watchdog_leaves_an_active_command_alone(self) -> None:
+        spec = self.spec(stall_file="scores.jsonl", stall_seconds=3)
+        self.assertEqual(self.run_sup(spec, STEPS=4, DELAY=1), 0)
+        self.assertEqual(self.state(spec)["status"], "done")
+        with self.assertRaises(ValueError):
+            self.spec(stall_seconds=5).validate()
+
     def test_existing_real_dir_is_moved_to_local_disk(self) -> None:
         spec = self.spec()
         (spec.run_dir / "ckpt" / "3").mkdir(parents=True)

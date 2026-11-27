@@ -223,6 +223,23 @@ class TestSupervisor(RunTestBase):
         self.assertEqual(self.run_sup(spec, STEPS=5, FAIL_AT=4), 3)
         self.assertEqual(self.state(spec)["status"], "failed")
 
+    def test_failures_carry_over_only_across_slurm_restarts(self) -> None:
+        spec = self.spec(max_retries=5)
+        self.run_sup(spec, STEPS=5, FAIL_AT=1)
+        self.run_sup(spec, STEPS=5, FAIL_AT=2, SLURM_RESTART_COUNT=1)  # requeued attempt of the same job
+        self.assertEqual(self.state(spec)["failures"], 2)
+        self.run_sup(spec, STEPS=5, FAIL_AT=3)  # a new submission
+        self.assertEqual(self.state(spec)["failures"], 1)
+        self.assertEqual(self.run_sup(spec, STEPS=1), 0)
+        st = self.state(spec)
+        self.assertEqual((st["status"], st["failures"], st["exit_code"]), ("done", 0, 0))
+
+    def test_signal_after_child_exit_is_ignored(self) -> None:
+        sup = Supervisor(self.spec(), in_slurm=False, log=self.log)
+        sup.child_exited = True
+        sup._on_signal(signal.SIGTERM, None)
+        self.assertIsNone(sup.stop_reason)
+
     def test_best_uses_smoothed_metric_and_links_large_files(self) -> None:
         # raw max is the spike at step 2; the 2-step moving average peaks at steps 5-6 (0.8, 0.9 -> 0.85).
         scores = "0.1,1.0,0.1,0.2,0.8,0.9,0.3,0.2"

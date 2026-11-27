@@ -49,6 +49,7 @@ class Supervisor:
         self._log_stream = log or sys.stderr
         self.child: Optional[subprocess.Popen] = None
         self.stop_reason: Optional[str] = None  # "signal" | "time_limit"
+        self.child_exited = False
         self.best_value: Optional[float] = None
         self.best_dirty = False
         self._best_offset = 0
@@ -78,11 +79,14 @@ class Supervisor:
     def save_state(self, **updates: Any) -> Dict[str, Any]:
         st = self.load_state()
         st.update(updates)
+        self._write_state(st)
+        return st
+
+    def _write_state(self, st: Dict[str, Any]) -> None:
         self.meta_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path().with_suffix(".tmp")
         tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, self._state_path())
-        return st
 
     # ------------------------------------------------------------------ layout
     def setup_layout(self) -> None:
@@ -398,6 +402,8 @@ class Supervisor:
                 pass
 
     def _on_signal(self, signum, _frame) -> None:
+        if self.child_exited:
+            return  # e.g. the SIGTERM Slurm sends after our own requeue; the outcome is already decided
         if self.stop_reason is None:
             self.stop_reason = "time_limit" if signum == signal.SIGUSR1 else "signal"
             self.log(f"received signal {signum}: stopping the command ({self.stop_reason})")
@@ -425,9 +431,14 @@ class Supervisor:
         s = self.spec
         state = self.load_state()
         attempt = int(state.get("attempts", 0)) + 1
-        failures = int(state.get("failures", 0))
-        self.save_state(attempts=attempt, status="running", node=self.node, started=_now(),
-                        job_id=os.environ.get("SLURM_JOB_ID"))
+        # Failures count only across Slurm restarts of one job; a new submission starts with a clean slate.
+        restarted = int(os.environ.get("SLURM_RESTART_COUNT") or 0) > 0
+        failures = int(state.get("failures", 0)) if restarted else 0
+        for stale in ("finished", "exit_code", "last_stop"):
+            state.pop(stale, None)
+        state.update(attempts=attempt, failures=failures, status="running", node=self.node, started=_now(),
+                     job_id=os.environ.get("SLURM_JOB_ID"))
+        self._write_state(state)
         self.setup_layout()
         source = self.stage_in()
         self.best_warm_start()
@@ -444,6 +455,7 @@ class Supervisor:
         while True:
             try:
                 rc = self.child.wait(timeout=2)
+                self.child_exited = True
                 break
             except subprocess.TimeoutExpired:
                 pass

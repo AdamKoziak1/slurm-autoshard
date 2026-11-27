@@ -154,6 +154,13 @@ class TestSlurmAutoshard(unittest.TestCase):
         self.assertIn("Name=shard Count=100 File=/dev/nvidia2", gres)
         self.assertNotIn("Name=shard Count=100 File=/dev/nvidia1", gres)
         self.assertIn(f"Gres=gpu:{w0.gpu_model}:4,shard:300", render_slurm_conf(partial))
+        big = dataclasses.replace(cluster.workers[0], gpu_count=4, shards_per_gpu=200)
+        bigc = dataclasses.replace(cluster, workers=(big,))
+        self.assertIn(f"Gres=gpu:{big.gpu_model}:4,shard:800", render_slurm_conf(bigc))
+        self.assertIn("Name=shard Count=200 File=/dev/nvidia3", render_gres_conf(bigc))
+        self.assertEqual(big.total_shards, 800)
+        with self.assertRaises(ValueError):
+            dataclasses.replace(cluster.workers[0], shards_per_gpu=0)
         for bad in ((0, 4), (1, 1), ()):
             with self.assertRaises(ValueError):
                 dataclasses.replace(cluster.workers[0], gpu_count=4, gpu_devices=bad)

@@ -29,6 +29,7 @@ real_memory_mb = 64000
 features = ["turing", "vram16"]
 weight = 10
 # gpu_devices = [0, 2, 3]       # optional: devices that get shards (gpu_count stays physical); leaves a faulty GPU out
+# shards_per_gpu = 200          # optional: per-node override of [profiler] shards_per_gpu (a larger card takes more jobs)
 
 [[workers]]
 name = "node-ampere-01"

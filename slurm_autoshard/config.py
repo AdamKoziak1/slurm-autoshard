@@ -61,8 +61,13 @@ class WorkerNodeConfig:
     # GPU remains a Slurm gres so the device cgroup hides it from jobs that were not given it (a GPU Slurm does
     # not know about is visible to every job). Jobs asking for whole GPUs (--gres=gpu) can still be given it.
     gpu_devices: tuple[int, ...] | None = None
+    # Shards per GPU on this node; default [profiler] shards_per_gpu. Jobs ask for shards, so a larger card can take
+    # more jobs of the same size: with 100 per GPU elsewhere, 200 here fits four 50-shard jobs per GPU instead of two.
+    shards_per_gpu: int | None = None
 
     def __post_init__(self) -> None:
+        if self.shards_per_gpu is not None and self.shards_per_gpu < 1:
+            raise ValueError(f"{self.name}: shards_per_gpu must be >= 1")
         if self.gpu_devices is not None:
             d = self.gpu_devices
             if not d or len(set(d)) != len(d) or not all(0 <= i < self.gpu_count for i in d):
@@ -72,9 +77,13 @@ class WorkerNodeConfig:
     def devices(self) -> tuple[int, ...]:
         return self.gpu_devices if self.gpu_devices is not None else tuple(range(self.gpu_count))
 
+    def gpu_shards(self, default: int = 100) -> int:
+        """Shards on each GPU of this node: its own shards_per_gpu, else the cluster default."""
+        return self.shards_per_gpu if self.shards_per_gpu is not None else default
+
     @property
     def total_shards(self) -> int:
-        return len(self.devices) * 100
+        return len(self.devices) * self.gpu_shards()
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,7 @@ class ClusterConfig:
                 features=tuple(w.get("features", [])),
                 weight=int(w.get("weight", 10)),
                 gpu_devices=tuple(int(d) for d in w["gpu_devices"]) if w.get("gpu_devices") is not None else None,
+                shards_per_gpu=int(w["shards_per_gpu"]) if w.get("shards_per_gpu") is not None else None,
             )
             for w in workers_raw
         )

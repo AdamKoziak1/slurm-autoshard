@@ -249,7 +249,7 @@ def render_slurm_conf(cluster: ClusterConfig) -> str:
         ])
     lines.extend(["", "# Worker Node Definitions"])
     for w in cluster.workers:
-        shards = len(w.devices) * cluster.profiler.shards_per_gpu
+        shards = len(w.devices) * w.gpu_shards(cluster.profiler.shards_per_gpu)
         feat_str = ",".join(w.features) if w.features else "gpu"
         lines.append(
             f"NodeName={w.name} NodeAddr={w.addr} CPUs={w.cpus} "
@@ -315,7 +315,7 @@ def render_gres_conf(cluster: ClusterConfig) -> str:
         )
         # One shard line per GPU, bound to its device file: without File, Slurm cannot tell which GPU a shard
         # belongs to, and with a gap in the device list (gpu_devices) jobs end up on the wrong GPU.
-        per_gpu = cluster.profiler.shards_per_gpu
+        per_gpu = w.gpu_shards(cluster.profiler.shards_per_gpu)
         for d in w.devices:
             lines.append(f"NodeName={w.name} Name=shard Count={per_gpu} File=/dev/nvidia{d}")
     return "\n".join(lines) + "\n"

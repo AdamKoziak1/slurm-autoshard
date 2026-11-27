@@ -147,14 +147,16 @@ class TestSlurmAutoshard(unittest.TestCase):
         self.assertIn("NodeName=node-ampere-01 Name=gpu Type=a10g File=/dev/nvidia[0-3]", gres)
         self.assertIn("NodeName=node-ampere-01 Name=shard Count=100 File=/dev/nvidia3", gres)
         self.assertEqual(gres.count("NodeName=node-ampere-01 Name=shard"), 4)
-        w0 = dataclasses.replace(cluster.workers[0], gpu_count=3, gpu_devices=(0, 2, 3))
+        w0 = dataclasses.replace(cluster.workers[0], gpu_count=4, gpu_devices=(0, 2, 3))
         partial = dataclasses.replace(cluster, workers=(w0,))
-        self.assertIn("File=/dev/nvidia[0,2-3]", render_gres_conf(partial))
-        self.assertIn("Name=shard Count=100 File=/dev/nvidia2", render_gres_conf(partial))
-        self.assertNotIn("File=/dev/nvidia1", render_gres_conf(partial))
-        self.assertIn(f"Gres=gpu:{w0.gpu_model}:3,shard:300", render_slurm_conf(partial))
-        with self.assertRaises(ValueError):
-            dataclasses.replace(cluster.workers[0], gpu_count=4, gpu_devices=(0, 2, 3))
+        gres = render_gres_conf(partial)
+        self.assertIn(f"Name=gpu Type={w0.gpu_model} File=/dev/nvidia[0-3]", gres)  # all GPUs stay gres
+        self.assertIn("Name=shard Count=100 File=/dev/nvidia2", gres)
+        self.assertNotIn("Name=shard Count=100 File=/dev/nvidia1", gres)
+        self.assertIn(f"Gres=gpu:{w0.gpu_model}:4,shard:300", render_slurm_conf(partial))
+        for bad in ((0, 4), (1, 1), ()):
+            with self.assertRaises(ValueError):
+                dataclasses.replace(cluster.workers[0], gpu_count=4, gpu_devices=bad)
 
         cgroup = render_cgroup_conf()
         self.assertIn("ConstrainDevices=yes", cgroup)

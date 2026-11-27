@@ -56,13 +56,17 @@ class WorkerNodeConfig:
     real_memory_mb: int
     features: tuple[str, ...] = field(default_factory=tuple)
     weight: int = 10
-    # Device indices Slurm may use (/dev/nvidiaN); default 0..gpu_count-1. Leave a faulty GPU out by listing
-    # the others, e.g. gpu_count = 5 with gpu_devices = [0, 2, 3, 4, 5].
+    # Devices (/dev/nvidiaN) that get shards; default all gpu_count of them. Leave a faulty GPU out by listing the
+    # others, e.g. gpu_count = 6 with gpu_devices = [0, 2, 3, 4, 5]. gpu_count stays the physical count: every
+    # GPU remains a Slurm gres so the device cgroup hides it from jobs that were not given it (a GPU Slurm does
+    # not know about is visible to every job). Jobs asking for whole GPUs (--gres=gpu) can still be given it.
     gpu_devices: tuple[int, ...] | None = None
 
     def __post_init__(self) -> None:
-        if self.gpu_devices is not None and len(self.gpu_devices) != self.gpu_count:
-            raise ValueError(f"{self.name}: gpu_devices lists {len(self.gpu_devices)} devices, gpu_count is {self.gpu_count}")
+        if self.gpu_devices is not None:
+            d = self.gpu_devices
+            if not d or len(set(d)) != len(d) or not all(0 <= i < self.gpu_count for i in d):
+                raise ValueError(f"{self.name}: gpu_devices must be distinct indices in 0..{self.gpu_count - 1}")
 
     @property
     def devices(self) -> tuple[int, ...]:
@@ -70,7 +74,7 @@ class WorkerNodeConfig:
 
     @property
     def total_shards(self) -> int:
-        return self.gpu_count * 100
+        return len(self.devices) * 100
 
 
 @dataclass(frozen=True)

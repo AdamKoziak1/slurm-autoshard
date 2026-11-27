@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import io
 from contextlib import redirect_stdout
 import tempfile
@@ -24,6 +25,7 @@ from slurm_autoshard.scheduler import (
     render_cgroup_conf,
     render_gres_conf,
     render_slurm_conf,
+    render_slurmdbd_conf,
     resolve_slurm_constraints,
 )
 
@@ -127,6 +129,19 @@ class TestSlurmAutoshard(unittest.TestCase):
         self.assertIn("SrunPortRange=60001-63000", conf)
         self.assertIn("GresTypes=gpu,shard", conf)
         self.assertIn("Gres=gpu:a10g:4,shard:400", conf)
+
+        self.assertNotIn("AccountingStorageType", conf)
+        with self.assertRaises(ValueError):
+            render_slurmdbd_conf(cluster)
+        acct = dataclasses.replace(cluster, mainframe=dataclasses.replace(cluster.mainframe, accounting_host="slurm-ctrl"))
+        conf = render_slurm_conf(acct)
+        self.assertIn("AccountingStorageType=accounting_storage/slurmdbd", conf)
+        self.assertIn("AccountingStorageHost=slurm-ctrl", conf)
+        self.assertIn("JobAcctGatherType=jobacct_gather/cgroup", conf)
+        dbd = render_slurmdbd_conf(acct)
+        self.assertIn("StorageType=accounting_storage/mysql", dbd)
+        self.assertIn("StorageLoc=slurm_acct_db", dbd)
+        self.assertNotIn("StoragePass", dbd)
 
         gres = render_gres_conf(cluster)
         self.assertIn("NodeName=node-ampere-01 Name=gpu Type=a10g File=/dev/nvidia[0-3]", gres)

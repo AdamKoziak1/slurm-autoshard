@@ -81,6 +81,14 @@ uv run sq render-gres-conf examples/cluster.example.toml -o gres.conf
 uv run sq render-cgroup-conf -o cgroup.conf
 ```
 
+To keep a permanent job history (`sacct`, `seff`), set `accounting_host` under `[mainframe]` and render the database
+daemon's config too. It expects slurmdbd and MySQL/MariaDB on that host, with the database user authenticating over the
+local socket, so no password is stored:
+
+```bash
+uv run sq render-slurmdbd-conf examples/cluster.example.toml -o slurmdbd.conf   # install as /etc/slurm/slurmdbd.conf, 0600
+```
+
 For a standalone single-VM or workstation setup (running both `slurmctld` and `slurmd` on `127.0.0.1` with no separate controller or NFS), auto-probe local CPU, RAM, and GPUs in one command:
 
 ```bash

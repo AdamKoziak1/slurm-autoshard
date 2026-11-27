@@ -23,6 +23,8 @@ class MainframeConfig:
     def_mem_per_cpu_mb: int | None = None
     srun_port_range: str = "60001-63000"
     kill_wait_seconds: int | None = None  # Slurm KillWait: SIGTERM-to-SIGKILL grace for jobs
+    accounting_host: str | None = None  # slurmdbd host: enables job accounting (sacct, seff)
+    accounting_db: str = "slurm_acct_db"  # database slurmdbd stores into (MySQL/MariaDB on accounting_host)
 
 
 @dataclass(frozen=True)
@@ -92,6 +94,8 @@ class ClusterConfig:
             def_mem_per_cpu_mb=int(def_mem_raw) if def_mem_raw is not None else None,
             srun_port_range=mf_raw.get("srun_port_range", "60001-63000"),
             kill_wait_seconds=int(mf_raw["kill_wait_seconds"]) if mf_raw.get("kill_wait_seconds") is not None else None,
+            accounting_host=mf_raw.get("accounting_host"),
+            accounting_db=mf_raw.get("accounting_db", "slurm_acct_db"),
         )
         profiler = ProfilerConfig(
             shards_per_gpu=int(prof_raw.get("shards_per_gpu", 100)),

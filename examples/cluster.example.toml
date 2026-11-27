@@ -7,6 +7,8 @@ shared_dir = "/shared"
 archive_dir = "/archive"
 state_db = "~/.local/share/slurm-autoshard/profiles.sqlite3"
 events_log = "~/.local/share/slurm-autoshard/events.jsonl"
+# kill_wait_seconds = 120          # grace between SIGTERM and SIGKILL (lets `sq exec` take its final snapshot)
+# accounting_host = "slurm-ctrl"   # enable job accounting through slurmdbd (sacct, seff)
 
 [profiler]
 shards_per_gpu = 100

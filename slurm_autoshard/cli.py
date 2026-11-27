@@ -35,6 +35,7 @@ from .scheduler import (
     render_cgroup_conf,
     render_gres_conf,
     render_slurm_conf,
+    render_slurmdbd_conf,
 )
 
 
@@ -51,6 +52,11 @@ def _write_or_stdout(text: str, output_path: str | None) -> int:
 def _cmd_render_slurm_conf(args: argparse.Namespace) -> int:
     cluster = ClusterConfig.from_toml(args.cluster)
     return _write_or_stdout(render_slurm_conf(cluster), args.output)
+
+
+def _cmd_render_slurmdbd_conf(args: argparse.Namespace) -> int:
+    cluster = ClusterConfig.from_toml(args.cluster)
+    return _write_or_stdout(render_slurmdbd_conf(cluster), args.output)
 
 
 def _cmd_render_gres_conf(args: argparse.Namespace) -> int:
@@ -377,6 +383,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_conf.add_argument("cluster", help="Path to cluster.toml")
     p_conf.add_argument("-o", "--output", help="Write output to file instead of stdout")
     p_conf.set_defaults(func=_cmd_render_slurm_conf)
+
+    p_dbd = sub.add_parser(
+        "render-slurmdbd-conf",
+        help="Render slurmdbd.conf for job accounting (needs [mainframe] accounting_host)",
+    )
+    p_dbd.add_argument("cluster", help="Path to cluster.toml")
+    p_dbd.add_argument("-o", "--output", help="Write output to file instead of stdout")
+    p_dbd.set_defaults(func=_cmd_render_slurmdbd_conf)
 
     p_gres = sub.add_parser(
         "render-gres-conf",

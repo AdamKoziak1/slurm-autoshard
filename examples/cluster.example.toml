@@ -28,6 +28,7 @@ cpus = 16
 real_memory_mb = 64000
 features = ["turing", "vram16"]
 weight = 10
+# gpu_devices = [0, 2, 3]       # optional: device indices Slurm may use (set gpu_count to match); leaves a faulty GPU out
 
 [[workers]]
 name = "node-ampere-01"

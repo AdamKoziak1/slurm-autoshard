@@ -56,6 +56,17 @@ class WorkerNodeConfig:
     real_memory_mb: int
     features: tuple[str, ...] = field(default_factory=tuple)
     weight: int = 10
+    # Device indices Slurm may use (/dev/nvidiaN); default 0..gpu_count-1. Leave a faulty GPU out by listing
+    # the others, e.g. gpu_count = 5 with gpu_devices = [0, 2, 3, 4, 5].
+    gpu_devices: tuple[int, ...] | None = None
+
+    def __post_init__(self) -> None:
+        if self.gpu_devices is not None and len(self.gpu_devices) != self.gpu_count:
+            raise ValueError(f"{self.name}: gpu_devices lists {len(self.gpu_devices)} devices, gpu_count is {self.gpu_count}")
+
+    @property
+    def devices(self) -> tuple[int, ...]:
+        return self.gpu_devices if self.gpu_devices is not None else tuple(range(self.gpu_count))
 
     @property
     def total_shards(self) -> int:
@@ -120,6 +131,7 @@ class ClusterConfig:
                 real_memory_mb=int(w["real_memory_mb"]),
                 features=tuple(w.get("features", [])),
                 weight=int(w.get("weight", 10)),
+                gpu_devices=tuple(int(d) for d in w["gpu_devices"]) if w.get("gpu_devices") is not None else None,
             )
             for w in workers_raw
         )

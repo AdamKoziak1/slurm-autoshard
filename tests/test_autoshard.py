@@ -138,6 +138,18 @@ class TestSlurmAutoshard(unittest.TestCase):
         self.assertIn("AccountingStorageType=accounting_storage/slurmdbd", conf)
         self.assertIn("AccountingStorageHost=slurm-ctrl", conf)
         self.assertIn("JobAcctGatherType=jobacct_gather/cgroup", conf)
+        self.assertIn("SelectTypeParameters=CR_Core_Memory,CR_Pack_Nodes\n", conf)
+        site = dataclasses.replace(acct, mainframe=dataclasses.replace(
+            acct.mainframe, select_type_parameters=("CR_Core_Memory", "CR_Pack_Nodes", "LL_SHARED_GRES"),
+            slurm_conf_extra=("ReturnToService=1", "SchedulerParameters=bf_continue")))
+        conf = render_slurm_conf(site)
+        self.assertIn("SelectTypeParameters=CR_Core_Memory,CR_Pack_Nodes,LL_SHARED_GRES\n", conf)
+        self.assertIn("ReturnToService=1\n", conf)
+        self.assertNotIn("ReturnToService=2", conf)
+        self.assertIn("SchedulerParameters=bf_continue\n", conf)
+        self.assertLess(conf.index("SchedulerParameters=bf_continue"), conf.index("NodeName="))
+        with self.assertRaises(ValueError):
+            render_slurm_conf(dataclasses.replace(site, mainframe=dataclasses.replace(site.mainframe, slurm_conf_extra=("bogus",))))
         dbd = render_slurmdbd_conf(acct)
         self.assertIn("StorageType=accounting_storage/mysql", dbd)
         self.assertIn("StorageLoc=slurm_acct_db", dbd)

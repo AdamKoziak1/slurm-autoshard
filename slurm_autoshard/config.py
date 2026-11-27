@@ -25,6 +25,10 @@ class MainframeConfig:
     kill_wait_seconds: int | None = None  # Slurm KillWait: SIGTERM-to-SIGKILL grace for jobs
     accounting_host: str | None = None  # slurmdbd host: enables job accounting (sacct, seff)
     accounting_db: str = "slurm_acct_db"  # database slurmdbd stores into (MySQL/MariaDB on accounting_host)
+    # slurm.conf SelectTypeParameters, e.g. add "LL_SHARED_GRES" to place shard jobs on the least loaded GPU
+    select_type_parameters: tuple[str, ...] = ("CR_Core_Memory", "CR_Pack_Nodes")
+    # Extra slurm.conf lines ("Key=Value"). A key that is already rendered is replaced in place; others are appended.
+    slurm_conf_extra: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,8 @@ class ClusterConfig:
             kill_wait_seconds=int(mf_raw["kill_wait_seconds"]) if mf_raw.get("kill_wait_seconds") is not None else None,
             accounting_host=mf_raw.get("accounting_host"),
             accounting_db=mf_raw.get("accounting_db", "slurm_acct_db"),
+            select_type_parameters=tuple(mf_raw.get("select_type_parameters", ("CR_Core_Memory", "CR_Pack_Nodes"))),
+            slurm_conf_extra=tuple(mf_raw.get("slurm_conf_extra", ())),
         )
         profiler = ProfilerConfig(
             shards_per_gpu=int(prof_raw.get("shards_per_gpu", 100)),

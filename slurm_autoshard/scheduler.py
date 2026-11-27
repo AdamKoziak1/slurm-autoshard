@@ -207,6 +207,25 @@ def compute_default_mem_per_cpu_mb(cluster: ClusterConfig) -> int:
     return min(max(512, w.real_memory_mb // max(1, w.cpus)) for w in cluster.workers)
 
 
+def _apply_extra(lines: list[str], extra: tuple[str, ...]) -> None:
+    """Merge site "Key=Value" lines into rendered slurm.conf lines: replace a rendered key, else append."""
+    added = False
+    for raw in extra:
+        line = raw.strip()
+        key = line.split("=", 1)[0].strip().lower()
+        if "=" not in line or not key:
+            raise ValueError(f"slurm_conf_extra entries must look like Key=Value: {raw!r}")
+        for i, cur in enumerate(lines):
+            if "=" in cur and not cur.startswith("#") and cur.split("=", 1)[0].strip().lower() == key:
+                lines[i] = line
+                break
+        else:
+            if not added:
+                lines.extend(["", "# Site settings (slurm_conf_extra)"])
+                added = True
+            lines.append(line)
+
+
 def render_slurm_conf(cluster: ClusterConfig) -> str:
     """Generate a complete `slurm.conf` with `select/cons_tres`, `gres/shard`, and node weights."""
     def_mem = compute_default_mem_per_cpu_mb(cluster)
@@ -220,7 +239,7 @@ def render_slurm_conf(cluster: ClusterConfig) -> str:
         "ProctrackType=proctrack/cgroup",
         "TaskPlugin=task/cgroup,task/affinity",
         "SelectType=select/cons_tres",
-        "SelectTypeParameters=CR_Core_Memory,CR_Pack_Nodes",
+        f"SelectTypeParameters={','.join(cluster.mainframe.select_type_parameters)}",
         "GresTypes=gpu,shard",
         f"DefMemPerCPU={def_mem}",
         "",
@@ -247,6 +266,7 @@ def render_slurm_conf(cluster: ClusterConfig) -> str:
             "JobAcctGatherType=jobacct_gather/cgroup",
             "JobAcctGatherFrequency=30",
         ])
+    _apply_extra(lines, cluster.mainframe.slurm_conf_extra)
     lines.extend(["", "# Worker Node Definitions"])
     for w in cluster.workers:
         shards = len(w.devices) * w.gpu_shards(cluster.profiler.shards_per_gpu)

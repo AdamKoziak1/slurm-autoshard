@@ -115,6 +115,72 @@ Configure any framework flags (such as `XLA_PYTHON_CLIENT_PREALLOCATE=false` for
 uv run sq submit examples/sweep.example.toml --gpu-model a10g --dry-run
 ```
 
+### 4. Single Runs with Shared Logs, Local Heavy State, Resume and Best-State Tracking (`sq run`)
+
+`sq run` submits one command as a Slurm job. Each run gets two directories:
+
+- a **run dir** on shared storage (`<run_root>/<group>/<name>`): logs, metrics and other small files are written
+  there directly, so the login host and every node see them live, with no copy step;
+- a **local dir** on the node's own disk (`<local_root>/<group>/<name>`) for heavy, frequently rewritten state
+  (`local_subdirs`, e.g. checkpoints and replay buffers). Each of these is a symlink inside the run dir that resolves to
+  the local disk of whichever node runs the job.
+
+Inside the job, `sq exec` supervises the command:
+
+- copies the local state to `<run dir>/last` every `snapshot_every` seconds and whenever the job ends (a consistent
+  copy; large unchanged files are hard-linked to the previous snapshot);
+- on start, resumes from whichever is newer, the node's local state or `<run dir>/last` (copied to local disk first), so
+  a requeued or resubmitted run continues on any node. "Newer" is the number printed by `progress_cmd` (run with
+  `$SQ_STATE_DIR` set; e.g. read the training step from the latest checkpoint), or the newest file time by default;
+- keeps the state captured when a smoothed metric reaches a new best (`[best]`: a JSON-lines `file`, a `key`,
+  `mode`, `smooth`) under `<run dir>/best`;
+- requeues the job after a failure (up to `max_retries`) and when it reaches its time limit;
+- exports `SQ_RUN_NAME`, `SQ_GROUP`, `SQ_RUN_DIR`, `SQ_LOCAL_DIR`, `SQ_ATTEMPT` and a stable `SQ_RUN_ID` (usable as a
+  tracker run id so a resumed run continues the same tracker run).
+
+```bash
+sq run --name lr3e-4_s0 --group lr_sweep --preset my_preset.toml --shards 50 --cpus 4 --mem 12G \
+  -- python train.py --logdir '$SQ_RUN_DIR' --lr 3e-4 --seed 0
+```
+
+A preset holds defaults shared by many runs (any `sq run` setting; flags override it):
+
+```toml
+run_root = "/archive/runs"
+local_root = "/scratch/sq"
+local_subdirs = ["checkpoints"]
+snapshot_every = 14400
+progress_cmd = "cat $SQ_STATE_DIR/checkpoints/step.txt"
+env_files = ["~/.tracker_env"]
+
+[env]
+TRACKER_RUN_ID = "$SQ_RUN_ID"
+
+[best]
+file = "metrics.jsonl"
+key = "eval/return"
+mode = "max"
+smooth = 5
+```
+
+A sweep TOML with a `[run]` table submits one array job whose tasks are full `sq run` runs (`{seed}` and `{sweep}` are
+substituted in `command` and `[run].name`; `$SEED` is exported):
+
+```toml
+name = "lr_sweep"
+command = "python train.py --logdir $SQ_RUN_DIR --seed {seed}"
+seeds = [0, 1, 2]
+
+[run]
+preset = "my_preset.toml"
+name = "{sweep}_s{seed}"
+shards = 50
+```
+
+Requirements: `sq` installed on every compute node (the batch script runs `sq exec`), the run root on a filesystem
+shared by all nodes, and a local root on each node's own disk. Setting `kill_wait_seconds` in `cluster.toml` gives the
+supervisor time for the final snapshot after `scancel`.
+
 ---
 
 ## Running Tests

@@ -6,6 +6,7 @@ import argparse
 from dataclasses import replace
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 
@@ -16,6 +17,16 @@ from .profiler import (
     TelemetrySample,
     compute_shard_allocation,
     run_live_nvml_probe,
+)
+from .jobs import (
+    RunSpec,
+    active_job_names,
+    build_array_script,
+    build_run_script,
+    load_preset,
+    merge_settings,
+    prepare_run_dir,
+    sbatch,
 )
 from .scheduler import (
     SweepSpec,
@@ -140,7 +151,164 @@ def _cmd_profiles_list(args: argparse.Namespace) -> int:
     return 0
 
 
+# ---------------------------------------------------------------------------- sq run / sq exec / sweep runs
+def _parse_kv(items: list) -> dict:
+    out = {}
+    for item in items or []:
+        if "=" not in item:
+            raise ValueError(f"--env must be KEY=VALUE (got {item!r})")
+        k, v = item.split("=", 1)
+        out[k.strip()] = v
+    return out
+
+
+def _command_from_argv(argv: list) -> str:
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        raise ValueError("No command given (use: sq run [options] -- COMMAND ...)")
+    if len(argv) == 1:
+        return argv[0]  # a single argument is taken as a shell command line
+    return " ".join(shlex.quote(a) for a in argv)
+
+
+def _run_settings_from_args(args: argparse.Namespace) -> dict:
+    cli = {
+        "name": args.name,
+        "group": args.group,
+        "workdir": args.workdir,
+        "run_root": args.run_root,
+        "local_root": args.local_root,
+        "local_subdirs": args.local_subdir or None,
+        "snapshot_every": args.snapshot_every,
+        "max_retries": args.max_retries,
+        "shards": args.shards,
+        "gres": args.gres,
+        "cpus": args.cpus,
+        "mem": args.mem,
+        "time_limit": args.time,
+        "partition": args.partition,
+        "constraint": args.constraint,
+        "nodelist": args.nodelist,
+        "exclude": args.exclude,
+        "nice": args.nice,
+        "env_files": args.env_file or None,
+        "env": _parse_kv(args.env) or None,
+    }
+    if args.best_key:
+        cli["best"] = {"file": args.best_file, "key": args.best_key, "mode": args.best_mode,
+                       "smooth": args.best_smooth}
+    return cli
+
+
+def _submit_specs(specs: list, args: argparse.Namespace, array_name: str = "") -> int:
+    if not args.force and not args.dry_run:
+        active = active_job_names()
+        clash = sorted({s.name for s in specs} & active) if active is not None else []
+        if array_name and active is not None and array_name in active:
+            clash.append(array_name)
+        if clash:
+            print(f"Error: already queued or running: {', '.join(clash)} (use --force to submit anyway)",
+                  file=sys.stderr)
+            return 1
+    if len(specs) == 1 and not array_name:
+        script = build_run_script(specs[0], sq_exe=args.sq_exe)
+    else:
+        script = build_array_script(specs, array_name or specs[0].name, sq_exe=args.sq_exe)
+    if args.dry_run:
+        for s in specs:
+            print(f"# spec for {s.name} -> {s.spec_path}")
+            print("# " + json.dumps(s.to_dict()))
+        sys.stdout.write(script)
+        return 0
+    for s in specs:
+        prepare_run_dir(s)
+    rc, out, err = sbatch(script)
+    if rc != 0:
+        print(f"sbatch failed: {err or out}", file=sys.stderr)
+        return rc
+    for s in specs:
+        print(f"{out}\t{s.name}\t{s.run_dir}")
+    return 0
+
+
+def _cmd_run(args: argparse.Namespace) -> int:
+    try:
+        settings = merge_settings(load_preset(args.preset), _run_settings_from_args(args))
+        settings["command"] = _command_from_argv(args.command)
+        spec = RunSpec.from_dict(settings)
+        spec.validate()
+    except (ValueError, KeyError, OSError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    return _submit_specs([spec], args)
+
+
+def _cmd_exec(args: argparse.Namespace) -> int:
+    from .runner import main_exec
+
+    return main_exec(args.spec)
+
+
+def sweep_run_specs(raw: dict, sweep_path: str, seeds_override: list = None) -> list:
+    """Expand a sweep TOML with a ``[run]`` table into one RunSpec per seed.
+
+    ``command`` and ``[run].name`` may use ``{seed}`` and ``{sweep}``; ``$SEED`` is also exported.
+    """
+    run_tbl = dict(raw.get("run", {}))
+    preset_path = run_tbl.pop("preset", None)
+    if preset_path:
+        p = Path(preset_path).expanduser()
+        if not p.is_absolute():
+            p = Path(sweep_path).parent / p
+        preset_path = str(p)
+    name_tpl = run_tbl.pop("name", "{sweep}_s{seed}")
+    sweep_name = raw["name"]
+    cmd_tpl = run_tbl.pop("command", raw.get("command"))
+    if not cmd_tpl:
+        raise ValueError("sweep needs a command (top-level or in [run])")
+    base_env = dict(raw.get("env", {}))
+    base_env.update(run_tbl.pop("env", {}))
+    env_files = list(raw.get("env_files", [])) + list(run_tbl.pop("env_files", []))
+    seeds = seeds_override or [int(s) for s in raw.get("seeds", [0])]
+    specs = []
+    for seed in seeds:
+        env = dict(base_env)
+        env["SEED"] = str(seed)
+        layer = dict(run_tbl)
+        layer.setdefault("group", sweep_name)
+        layer.update({
+            "name": name_tpl.format(sweep=sweep_name, seed=seed),
+            "command": cmd_tpl.format(sweep=sweep_name, seed=seed),
+            "env": env,
+            "env_files": env_files,
+        })
+        if "workdir" in raw and "workdir" not in layer:
+            layer["workdir"] = raw["workdir"]
+        if "time_limit" in raw and "time_limit" not in layer:
+            layer["time_limit"] = raw["time_limit"]
+        spec = RunSpec.from_dict(merge_settings(load_preset(preset_path), layer))
+        spec.validate()
+        specs.append(spec)
+    return specs
+
+
 def _cmd_submit(args: argparse.Namespace) -> int:
+    from . import _toml as tomllib
+
+    raw = tomllib.loads(Path(args.sweep).read_text(encoding="utf-8"))
+    if "run" in raw:
+        try:
+            specs = sweep_run_specs(raw, args.sweep)
+            if args.env_file or args.env:
+                extra_env = _parse_kv(args.env)
+                specs = [RunSpec.from_dict(merge_settings(s.to_dict(), {
+                    "env": extra_env, "env_files": args.env_file or []})) for s in specs]
+        except (ValueError, KeyError, OSError) as e:
+            print(f"Error: {e}", file=sys.stderr)
+            return 2
+        return _submit_specs(specs, args, array_name=raw["name"])
+
     sweep = SweepSpec.from_toml(args.sweep)
 
     if args.env_file:
@@ -267,7 +435,50 @@ def build_parser() -> argparse.ArgumentParser:
         help="Additional KEY=VALUE environment export (repeatable)",
     )
     p_sub.add_argument("--dry-run", action="store_true", help="Print sbatch script without calling sbatch")
+    p_sub.add_argument("--sq-exe", default="sq", help="sq executable on the compute nodes ([run] sweeps)")
+    p_sub.add_argument("--force", action="store_true", help="Submit even if a run name is already queued")
     p_sub.set_defaults(func=_cmd_submit)
+
+    p_run = sub.add_parser(
+        "run",
+        help="Submit one command as a Slurm job (shared run dir, local heavy state, resume, snapshots, best)",
+        description="Submit one command. Settings come from --preset TOML, then these flags. "
+        "Everything after '--' is the command (one argument = a shell command line).",
+    )
+    p_run.add_argument("--name", required=True, help="Run name (unique; also the Slurm job name)")
+    p_run.add_argument("--group", help="Group subdirectory under run_root/local_root")
+    p_run.add_argument("--preset", help="TOML of default run settings (RunSpec fields, [env], [best])")
+    p_run.add_argument("--workdir")
+    p_run.add_argument("--run-root", help="Shared root for run dirs (small files written live)")
+    p_run.add_argument("--local-root", help="Node-local root for heavy state")
+    p_run.add_argument("--local-subdir", action="append", help="Run-dir subdir kept on local disk (repeatable)")
+    p_run.add_argument("--snapshot-every", type=int, help="Seconds between copies of local state to <run>/last")
+    p_run.add_argument("--max-retries", type=int)
+    p_run.add_argument("--shards", type=int, help="gres/shard count (100 = one whole GPU)")
+    p_run.add_argument("--gres", help="Explicit --gres (overrides --shards), e.g. gpu:1")
+    p_run.add_argument("--cpus", type=int)
+    p_run.add_argument("--mem", help="Memory, e.g. 8G")
+    p_run.add_argument("--time", help="Time limit (a stop at the limit is snapshotted and requeued)")
+    p_run.add_argument("--partition")
+    p_run.add_argument("--constraint")
+    p_run.add_argument("--nodelist")
+    p_run.add_argument("--exclude")
+    p_run.add_argument("--nice", type=int, help="Slurm nice value (higher = lower priority)")
+    p_run.add_argument("--env-file", action="append", default=[], help="Env file sourced before the command")
+    p_run.add_argument("--env", action="append", default=[], help="KEY=VALUE export (repeatable)")
+    p_run.add_argument("--best-file", default="metrics.jsonl", help="JSON-lines metric file in the run dir")
+    p_run.add_argument("--best-key", help="Metric key for best-state tracking (enables it)")
+    p_run.add_argument("--best-mode", default="max", choices=["max", "min"])
+    p_run.add_argument("--best-smooth", type=int, default=1, help="Moving-average window")
+    p_run.add_argument("--sq-exe", default="sq", help="sq executable on the compute nodes")
+    p_run.add_argument("--force", action="store_true", help="Submit even if a job with this name is queued")
+    p_run.add_argument("--dry-run", action="store_true", help="Print the spec and batch script only")
+    p_run.add_argument("command", nargs=argparse.REMAINDER)
+    p_run.set_defaults(func=_cmd_run)
+
+    p_exec = sub.add_parser("exec", help="(inside a job) supervise a run from its spec.json")
+    p_exec.add_argument("spec", help="Path to <run dir>/.sq/spec.json")
+    p_exec.set_defaults(func=_cmd_exec)
 
     return parser
 

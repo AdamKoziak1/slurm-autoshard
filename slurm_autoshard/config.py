@@ -22,6 +22,7 @@ class MainframeConfig:
     slurm_user: str = "slurm"
     def_mem_per_cpu_mb: int | None = None
     srun_port_range: str = "60001-63000"
+    kill_wait_seconds: int | None = None  # Slurm KillWait: SIGTERM-to-SIGKILL grace for jobs
 
 
 @dataclass(frozen=True)
@@ -90,6 +91,7 @@ class ClusterConfig:
             slurm_user=mf_raw.get("slurm_user", "slurm"),
             def_mem_per_cpu_mb=int(def_mem_raw) if def_mem_raw is not None else None,
             srun_port_range=mf_raw.get("srun_port_range", "60001-63000"),
+            kill_wait_seconds=int(mf_raw["kill_wait_seconds"]) if mf_raw.get("kill_wait_seconds") is not None else None,
         )
         profiler = ProfilerConfig(
             shards_per_gpu=int(prof_raw.get("shards_per_gpu", 100)),

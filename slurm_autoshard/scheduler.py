@@ -234,9 +234,10 @@ def render_slurm_conf(cluster: ClusterConfig) -> str:
         "SwitchType=switch/none",
         "MpiDefault=none",
         "ReturnToService=2",
-        "",
-        "# Worker Node Definitions",
     ]
+    if cluster.mainframe.kill_wait_seconds is not None:
+        lines.append(f"KillWait={cluster.mainframe.kill_wait_seconds}")
+    lines.extend(["", "# Worker Node Definitions"])
     for w in cluster.workers:
         shards = w.gpu_count * cluster.profiler.shards_per_gpu
         feat_str = ",".join(w.features) if w.features else "gpu"

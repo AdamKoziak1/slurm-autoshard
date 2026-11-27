@@ -173,6 +173,10 @@ mode = "max"
 smooth = 5
 ```
 
+To run an existing run again from its saved spec (after it used up its retries, or with more memory), use
+`sq resubmit <run dir> [--mem 20G] [--cpus N] [--shards N] [--nodelist ...]`. It resumes from the run's state like a
+requeue and starts with a fresh retry budget.
+
 A sweep TOML with a `[run]` table submits one array job whose tasks are full `sq run` runs (`{seed}` and `{sweep}` are
 substituted in `command` and `[run].name`; `$SEED` is exported):
 

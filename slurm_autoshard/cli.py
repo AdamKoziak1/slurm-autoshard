@@ -252,6 +252,24 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return _submit_specs([spec], args)
 
 
+def _cmd_resubmit(args: argparse.Namespace) -> int:
+    """Submit an existing run again from its saved spec (it resumes from its state), optionally with new resources."""
+    path = Path(args.run).expanduser()
+    spec_file = path / ".sq" / "spec.json" if path.is_dir() else path
+    try:
+        raw = json.loads(spec_file.read_text(encoding="utf-8"))
+        for key, value in (("mem", args.mem), ("cpus", args.cpus), ("shards", args.shards), ("time_limit", args.time),
+                           ("max_retries", args.max_retries), ("nodelist", args.nodelist), ("exclude", args.exclude)):
+            if value is not None:
+                raw[key] = value or None if key in ("nodelist", "exclude") else value
+        spec = RunSpec.from_dict(raw)
+        spec.validate()
+    except (ValueError, KeyError, OSError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 2
+    return _submit_specs([spec], args)
+
+
 def _cmd_exec(args: argparse.Namespace) -> int:
     from .runner import main_exec
 
@@ -494,6 +512,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--dry-run", action="store_true", help="Print the spec and batch script only")
     p_run.add_argument("command", nargs=argparse.REMAINDER)
     p_run.set_defaults(func=_cmd_run)
+
+    p_re = sub.add_parser("resubmit", help="Submit an existing run again from its saved spec (resumes from its state)")
+    p_re.add_argument("run", help="Run dir or its .sq/spec.json")
+    p_re.add_argument("--mem", help="New memory request, e.g. 20G")
+    p_re.add_argument("--cpus", type=int)
+    p_re.add_argument("--shards", type=int)
+    p_re.add_argument("--time", help="New time limit")
+    p_re.add_argument("--max-retries", type=int)
+    p_re.add_argument("--nodelist", help="Pin to these nodes ('' clears)")
+    p_re.add_argument("--exclude", help="Avoid these nodes ('' clears)")
+    p_re.add_argument("--sq-exe", default="sq", help="sq executable on the compute nodes")
+    p_re.add_argument("--force", action="store_true", help="Submit even if a job with this name is queued")
+    p_re.add_argument("--dry-run", action="store_true", help="Print the spec and batch script only")
+    p_re.set_defaults(func=_cmd_resubmit)
 
     p_exec = sub.add_parser("exec", help="(inside a job) supervise a run from its spec.json")
     p_exec.add_argument("spec", help="Path to <run dir>/.sq/spec.json")

@@ -171,6 +171,26 @@ class TestRunSpec(unittest.TestCase):
         self.assertIn("#SBATCH --gres=shard:50", out)
         self.assertIn('"command": "python train.py --lr 3e-4"', out)
 
+    def test_cli_resubmit_dry_run(self) -> None:
+        import io
+        import tempfile
+        from contextlib import redirect_stdout
+
+        with tempfile.TemporaryDirectory() as tmp:
+            spec = RunSpec.from_dict({"name": "t2", "command": "python train.py", "run_root": tmp, "mem": "12G",
+                                      "shards": 50, "nodelist": "gpu-node-01"})
+            spec.run_dir.mkdir(parents=True)
+            spec.write_spec()
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["resubmit", str(spec.run_dir), "--mem", "20G", "--nodelist", "", "--dry-run"])
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("#SBATCH --mem=20G", out)
+            self.assertNotIn("gpu-node-01", out)
+            self.assertIn('"command": "python train.py"', out)
+            self.assertEqual(cli_main(["resubmit", str(Path(tmp) / "missing"), "--dry-run"]), 2)
+
 
 class TestSupervisor(RunTestBase):
     def test_fresh_run_layout_snapshot_and_done(self) -> None:

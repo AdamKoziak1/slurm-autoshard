@@ -13,3 +13,4 @@ build/
 *.pem
 *.log
 *.jsonl
+uv.lock

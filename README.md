@@ -65,7 +65,7 @@ uv pip install -e .
 uv tool install -e .
 ```
 
-The package uses only the Python standard library (`tomllib` / `sqlite3`) with zero third-party runtime dependencies.
+The package needs Python 3.11+ and uses only the standard library (`tomllib` / `sqlite3`), with zero third-party runtime dependencies.
 
 ---
 

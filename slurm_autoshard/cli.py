@@ -3,21 +3,14 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import replace
 import json
-from pathlib import Path
 import shlex
 import subprocess
 import sys
+from dataclasses import replace
+from pathlib import Path
 
 from .config import ClusterConfig, ProfilerConfig
-from .profiler import (
-    Fingerprint,
-    ResourceDatabase,
-    TelemetrySample,
-    compute_shard_allocation,
-    run_live_nvml_probe,
-)
 from .jobs import (
     RunSpec,
     active_job_names,
@@ -27,6 +20,13 @@ from .jobs import (
     merge_settings,
     prepare_run_dir,
     sbatch,
+)
+from .profiler import (
+    Fingerprint,
+    ResourceDatabase,
+    TelemetrySample,
+    compute_shard_allocation,
+    run_live_nvml_probe,
 )
 from .scheduler import (
     SweepSpec,
@@ -276,7 +276,7 @@ def _cmd_exec(args: argparse.Namespace) -> int:
     return main_exec(args.spec)
 
 
-def sweep_run_specs(raw: dict, sweep_path: str, seeds_override: list = None) -> list:
+def sweep_run_specs(raw: dict, sweep_path: str, seeds_override: list | None = None) -> list:
     """Expand a sweep TOML with a ``[run]`` table into one RunSpec per seed.
 
     ``command`` and ``[run].name`` may use ``{seed}`` and ``{sweep}``; ``$SEED`` is also exported.
@@ -320,7 +320,7 @@ def sweep_run_specs(raw: dict, sweep_path: str, seeds_override: list = None) -> 
 
 
 def _cmd_submit(args: argparse.Namespace) -> int:
-    from . import _toml as tomllib
+    import tomllib
 
     raw = tomllib.loads(Path(args.sweep).read_text(encoding="utf-8"))
     if "run" in raw:

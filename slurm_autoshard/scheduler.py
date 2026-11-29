@@ -2,17 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import subprocess
 import time
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
-from . import _toml as tomllib
 from .config import ClusterConfig
 from .profiler import Fingerprint, ProfileResult
 
@@ -36,12 +36,12 @@ class SweepSpec:
     env: tuple[tuple[str, str], ...] = field(default_factory=tuple)
 
     @classmethod
-    def from_toml(cls, path: str | Path) -> "SweepSpec":
+    def from_toml(cls, path: str | Path) -> SweepSpec:
         raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         return cls.from_dict(raw)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "SweepSpec":
+    def from_dict(cls, raw: dict[str, Any]) -> SweepSpec:
         fp_raw = raw["fingerprint"]
         fp = Fingerprint(
             project=fp_raw["project"],
@@ -432,7 +432,7 @@ def detect_local_cluster_toml(
     if not rows:
         raise RuntimeError("No NVIDIA GPUs detected for `sq init --local`.")
 
-    first_name, first_vram, first_cc = rows[0]
+    first_name, _, first_cc = rows[0]
     gpu_model = _slugify_gpu_model(first_name)
     gpu_count = len(rows)
     min_vram = min(r[1] for r in rows)

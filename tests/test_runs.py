@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import signal
 import subprocess
 import sys
@@ -12,8 +11,10 @@ import tempfile
 import textwrap
 import time
 import unittest
+from pathlib import Path
 
-from slurm_autoshard.cli import main as cli_main, sweep_run_specs
+from slurm_autoshard.cli import main as cli_main
+from slurm_autoshard.cli import sweep_run_specs
 from slurm_autoshard.jobs import BestSpec, RunSpec, build_array_script, build_run_script, merge_settings
 from slurm_autoshard.runner import Supervisor
 
@@ -61,24 +62,24 @@ class RunTestBase(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.trainer = self.root / "trainer.py"
         self.trainer.write_text(TRAINER, encoding="utf-8")
-        self.log = open(self.root / "sq.log", "w")
+        self.log = open(self.root / "sq.log", "w")  # noqa: SIM115 - closed in tearDown
 
     def tearDown(self) -> None:
         self.log.close()
         self.tmp.cleanup()
 
     def spec(self, **kw) -> RunSpec:
-        base = dict(
-            name="run_a",
-            group="exp",
-            command=f"{sys.executable} {self.trainer}",
-            run_root=str(self.root / "shared"),
-            local_root=str(self.root / "node1"),
-            local_subdirs=("ckpt",),
-            snapshot_every=0,
-            progress_cmd='cat "$SQ_STATE_DIR/ckpt/latest"',
-            poll_seconds=1,
-        )
+        base = {
+            "name": "run_a",
+            "group": "exp",
+            "command": f"{sys.executable} {self.trainer}",
+            "run_root": str(self.root / "shared"),
+            "local_root": str(self.root / "node1"),
+            "local_subdirs": ("ckpt",),
+            "snapshot_every": 0,
+            "progress_cmd": 'cat "$SQ_STATE_DIR/ckpt/latest"',
+            "poll_seconds": 1,
+        }
         base.update(kw)
         return RunSpec.from_dict(base)
 

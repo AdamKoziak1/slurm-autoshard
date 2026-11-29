@@ -2,15 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import math
-from pathlib import Path
 import sqlite3
 import subprocess
 import time
-from typing import Iterable
+from collections.abc import Iterable
+from dataclasses import dataclass
+from pathlib import Path
 
 from .config import ProfilerConfig
 
@@ -84,7 +84,7 @@ def compute_shard_allocation(
         raise ValueError("Cannot compute shard allocation from an empty sample list.")
 
     sorted_sm = sorted(s.sm_util_pct for s in sample_list)
-    p90_idx = min(len(sorted_sm) - 1, int(math.floor(0.9 * len(sorted_sm))))
+    p90_idx = min(len(sorted_sm) - 1, math.floor(0.9 * len(sorted_sm)))
     sm_p90 = float(sorted_sm[p90_idx])
     vram_peak = float(max(s.vram_used_mb for s in sample_list))
     cpu_p90 = float(sorted(s.cpu_cores_used for s in sample_list)[p90_idx])
@@ -97,17 +97,17 @@ def compute_shard_allocation(
     dominant_fraction = min(1.0, max(0.05, sm_fraction, vram_fraction))
 
     # Snap shard allocation to clean integer packing divisors up to max_concurrent_per_gpu
-    max_runs_per_gpu = max(1, min(cfg.max_concurrent_per_gpu, int(math.floor(1.0 / dominant_fraction))))
-    shards_per_run = int(math.ceil(cfg.shards_per_gpu / max_runs_per_gpu))
+    max_runs_per_gpu = max(1, min(cfg.max_concurrent_per_gpu, math.floor(1.0 / dominant_fraction)))
+    shards_per_run = math.ceil(cfg.shards_per_gpu / max_runs_per_gpu)
     shards_per_run = max(1, min(cfg.shards_per_gpu, shards_per_run))
 
     cpus_per_run = max(
         cfg.min_cpus_per_run,
-        int(math.ceil(cpu_p90 * cfg.cpu_headroom_multiplier)),
+        math.ceil(cpu_p90 * cfg.cpu_headroom_multiplier),
     )
     mem_gb_per_run = max(
         cfg.min_mem_gb_per_run,
-        int(math.ceil((ram_peak_mb / 1024.0) * 1.35)),
+        math.ceil((ram_peak_mb / 1024.0) * 1.35),
     )
 
     return ProfileResult(

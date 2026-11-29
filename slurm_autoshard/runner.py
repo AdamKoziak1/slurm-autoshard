@@ -16,17 +16,17 @@ default, the newest file modification time in the state.
 
 from __future__ import annotations
 
-from collections import deque
 import json
 import os
-from pathlib import Path
 import shutil
 import signal
 import socket
 import subprocess
 import sys
 import time
-from typing import Any, Deque, Dict, List, Optional, Tuple
+from collections import deque
+from pathlib import Path
+from typing import Any
 
 from .jobs import SPEC_DIRNAME, RunSpec
 
@@ -39,7 +39,7 @@ def _now() -> float:
 
 
 class Supervisor:
-    def __init__(self, spec: RunSpec, in_slurm: Optional[bool] = None, log=None):
+    def __init__(self, spec: RunSpec, in_slurm: bool | None = None, log=None):
         self.spec = spec
         self.run_dir = spec.run_dir
         self.local_dir = spec.local_dir
@@ -47,13 +47,13 @@ class Supervisor:
         self.in_slurm = bool(os.environ.get("SLURM_JOB_ID")) if in_slurm is None else in_slurm
         self.node = socket.gethostname().split(".")[0]
         self._log_stream = log or sys.stderr
-        self.child: Optional[subprocess.Popen] = None
-        self.stop_reason: Optional[str] = None  # "signal" | "time_limit" | "stall"
+        self.child: subprocess.Popen | None = None
+        self.stop_reason: str | None = None  # "signal" | "time_limit" | "stall"
         self.child_exited = False
-        self.best_value: Optional[float] = None
+        self.best_value: float | None = None
         self.best_dirty = False
         self._best_offset = 0
-        self._best_window: Deque[float] = deque(maxlen=spec.best.smooth if spec.best else 1)
+        self._best_window: deque[float] = deque(maxlen=spec.best.smooth if spec.best else 1)
 
     # ------------------------------------------------------------------ logging / state
     def log(self, msg: str) -> None:
@@ -70,19 +70,19 @@ class Supervisor:
     def _state_path(self) -> Path:
         return self.meta_dir / "state.json"
 
-    def load_state(self) -> Dict[str, Any]:
+    def load_state(self) -> dict[str, Any]:
         try:
             return json.loads(self._state_path().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
 
-    def save_state(self, **updates: Any) -> Dict[str, Any]:
+    def save_state(self, **updates: Any) -> dict[str, Any]:
         st = self.load_state()
         st.update(updates)
         self._write_state(st)
         return st
 
-    def _write_state(self, st: Dict[str, Any]) -> None:
+    def _write_state(self, st: dict[str, Any]) -> None:
         self.meta_dir.mkdir(parents=True, exist_ok=True)
         tmp = self._state_path().with_suffix(".tmp")
         tmp.write_text(json.dumps(st, indent=2) + "\n", encoding="utf-8")
@@ -124,14 +124,14 @@ class Supervisor:
                 return True
         return False
 
-    def progress(self, state_dir: Path) -> Optional[float]:
+    def progress(self, state_dir: Path) -> float | None:
         if not self._has_files(state_dir):
             return None
         if self.spec.progress_cmd:
             env = dict(os.environ, SQ_STATE_DIR=str(state_dir))
             try:
                 p = subprocess.run(["bash", "-c", self.spec.progress_cmd], env=env, capture_output=True,
-                                   text=True, timeout=120)
+                                   text=True, timeout=120, check=False)
                 return float(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 else None
             except (OSError, ValueError, IndexError, subprocess.SubprocessError):
                 return None
@@ -146,7 +146,7 @@ class Supervisor:
                     newest = m if newest is None or m > newest else newest
         return newest
 
-    def _snapshot_dir(self, kind: str) -> Optional[Path]:
+    def _snapshot_dir(self, kind: str) -> Path | None:
         d = self.run_dir / kind
         if d.is_dir():
             return d
@@ -154,7 +154,7 @@ class Supervisor:
         return old if old.is_dir() else None
 
     @staticmethod
-    def _read_meta(d: Optional[Path], name: str) -> Dict[str, Any]:
+    def _read_meta(d: Path | None, name: str) -> dict[str, Any]:
         if d is None:
             return {}
         try:
@@ -163,7 +163,7 @@ class Supervisor:
             return {}
 
     # ------------------------------------------------------------------ copying
-    def _copy_stable(self, subs: List[Tuple[Path, str]], tmp: Path, prev: Optional[Path],
+    def _copy_stable(self, subs: list[tuple[Path, str]], tmp: Path, prev: Path | None,
                      link_from_prev: bool = True) -> None:
         """Copy each (src, sub) into a fresh tmp/sub, repeating until the source did not change during a pass,
         so the copy is a consistent view of state that is being rewritten. Large files identical (size and
@@ -209,7 +209,7 @@ class Supervisor:
             (tmp / SNAP_META).write_text(json.dumps(
                 {"progress": prog, "time": _now(), "node": self.node, "reason": reason}) + "\n", encoding="utf-8")
             self._swap_in(tmp, "last")
-        except Exception as e:  # never let a failed copy kill the run
+        except Exception as e:  # noqa: BLE001 - never let a failed copy kill the run
             self.log(f"snapshot ({reason}) failed: {e!r}")
             self.event("snapshot_failed", reason=reason, error=repr(e)[:300])
             return False
@@ -262,7 +262,7 @@ class Supervisor:
         assert self.spec.best is not None
         return a > b if self.spec.best.mode == "max" else a < b
 
-    def _read_metric_records(self) -> List[Dict[str, Any]]:
+    def _read_metric_records(self) -> list[dict[str, Any]]:
         best = self.spec.best
         assert best is not None
         path = self.run_dir / best.file
@@ -272,7 +272,7 @@ class Supervisor:
             return []
         if size < self._best_offset:
             self._best_offset = 0
-        recs: List[Dict[str, Any]] = []
+        recs: list[dict[str, Any]] = []
         with path.open("rb") as f:
             f.seek(self._best_offset)
             data = f.read()
@@ -305,7 +305,7 @@ class Supervisor:
         if best is None:
             return
         # All records read in one poll map to the same saved state, so capture at most once per poll.
-        cand: Optional[Tuple[float, Any]] = None
+        cand: tuple[float, Any] | None = None
         for rec in self._read_metric_records():
             try:
                 self._best_window.append(float(rec[best.key]))
@@ -356,7 +356,7 @@ class Supervisor:
             self._swap_in(tmp, "best")
             self.best_dirty = False
             self.event("best_archived", reason=reason, value=self.best_value)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - archiving is best effort, the run goes on
             self.log(f"archiving best failed: {e!r}")
 
     # ------------------------------------------------------------------ child process
@@ -380,7 +380,7 @@ class Supervisor:
         lines.append(cmd)
         return "\n".join(lines) + "\n"
 
-    def _child_env(self, attempt: int) -> Dict[str, str]:
+    def _child_env(self, attempt: int) -> dict[str, str]:
         s = self.spec
         env = dict(os.environ)
         env.update({
@@ -410,7 +410,7 @@ class Supervisor:
         self._signal_child(signal.SIGTERM)
 
     # ------------------------------------------------------------------ stall watchdog
-    def stalled_for(self, since: float) -> Optional[float]:
+    def stalled_for(self, since: float) -> float | None:
         """Seconds the stall file has gone unmodified (counted from `since` at the latest), if over the limit."""
         s = self.spec
         if not s.stall_seconds or not s.stall_file:
@@ -424,7 +424,7 @@ class Supervisor:
         return idle if idle > s.stall_seconds else None
 
     # ------------------------------------------------------------------ requeue
-    def _slurm_job_ref(self) -> Optional[str]:
+    def _slurm_job_ref(self) -> str | None:
         arr, task = os.environ.get("SLURM_ARRAY_JOB_ID"), os.environ.get("SLURM_ARRAY_TASK_ID")
         if arr and task:
             return f"{arr}_{task}"
@@ -465,7 +465,7 @@ class Supervisor:
         self.child = subprocess.Popen(["bash", "-c", self._child_script()], env=self._child_env(attempt),
                                       start_new_session=True)
         started_at = last_snap = last_poll = _now()
-        term_sent_at: Optional[float] = None
+        term_sent_at: float | None = None
         while True:
             try:
                 rc = self.child.wait(timeout=2)
@@ -490,7 +490,7 @@ class Supervisor:
                 last_poll = now
                 try:
                     self.best_poll()
-                except Exception as e:
+                except Exception as e:  # noqa: BLE001 - a bad metric line must not stop supervision
                     self.log(f"best poll error: {e!r}")
             if s.snapshot_every > 0 and now - last_snap >= s.snapshot_every:
                 last_snap = now
@@ -500,7 +500,7 @@ class Supervisor:
         if s.best is not None:
             try:
                 self.best_poll()
-            except Exception as e:
+            except Exception as e:  # noqa: BLE001 - a bad metric line must not stop supervision
                 self.log(f"best poll error: {e!r}")
         self.snapshot("exit")
         self.archive_best("exit")
@@ -535,9 +535,9 @@ class Supervisor:
         return rc
 
 
-def _manifest(root: Path) -> Dict[str, Tuple[int, int]]:
+def _manifest(root: Path) -> dict[str, tuple[int, int]]:
     """Relative path -> (size, mtime_ns) for every file and symlink under root."""
-    out: Dict[str, Tuple[int, int]] = {}
+    out: dict[str, tuple[int, int]] = {}
     for dirpath, _dirs, files in os.walk(root):
         for name in files:
             full = os.path.join(dirpath, name)
@@ -546,7 +546,7 @@ def _manifest(root: Path) -> Dict[str, Tuple[int, int]]:
     return out
 
 
-def _copy_tree(src: Path, dst: Path, link_dest: Optional[Path], link_min_bytes: int) -> None:
+def _copy_tree(src: Path, dst: Path, link_dest: Path | None, link_min_bytes: int) -> None:
     """Copy a tree (metadata preserved). Files of at least link_min_bytes that match link_dest's copy in size and
     mtime_ns are hard-linked from link_dest; small files are always copied."""
     for dirpath, dirs, files in os.walk(src):

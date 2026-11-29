@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import io
-from contextlib import redirect_stdout
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 from slurm_autoshard.cli import main as cli_main

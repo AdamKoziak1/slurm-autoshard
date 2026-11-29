@@ -15,17 +15,17 @@ of local state and ``last`` is newer, and requeues the job after a failure.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, fields, replace
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import shlex
 import subprocess
-from typing import Any, Dict, Iterable, List, Optional, Tuple
-
-from . import _toml as tomllib
+import tomllib
+from collections.abc import Iterable
+from dataclasses import dataclass, fields, replace
+from pathlib import Path
+from typing import Any
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -44,12 +44,12 @@ class BestSpec:
     key: str
     mode: str = "max"  # "max" or "min"
     smooth: int = 1
-    source: Optional[str] = None  # local subdir to keep (default: the first of local_subdirs)
+    source: str | None = None  # local subdir to keep (default: the first of local_subdirs)
     step_key: str = "step"
     link_min_bytes: int = 1 << 20  # files at least this large are hard-linked locally instead of copied
 
     @classmethod
-    def from_dict(cls, raw: Dict[str, Any]) -> "BestSpec":
+    def from_dict(cls, raw: dict[str, Any]) -> BestSpec:
         mode = str(raw.get("mode", "max")).lower()
         if mode not in ("max", "min"):
             raise ValueError(f"best.mode must be 'max' or 'min' (got {mode!r})")
@@ -77,31 +77,31 @@ class RunSpec:
     workdir: str = "."
     run_root: str = "/archive/runs"
     local_root: str = "/scratch/sq"
-    local_subdirs: Tuple[str, ...] = ()
+    local_subdirs: tuple[str, ...] = ()
     snapshot_every: int = 4 * 3600  # seconds; 0 = only when the job ends
-    progress_cmd: Optional[str] = None  # prints a number for the state in $SQ_STATE_DIR; default: newest mtime
-    best: Optional[BestSpec] = None
+    progress_cmd: str | None = None  # prints a number for the state in $SQ_STATE_DIR; default: newest mtime
+    best: BestSpec | None = None
     max_retries: int = 2  # requeues after a failed attempt
     # Stall watchdog: when stall_file (relative to the run dir) has not been modified for stall_seconds while the
     # command runs, the command is stopped and the attempt counts as a failure (snapshot, then requeue).
-    stall_file: Optional[str] = None
+    stall_file: str | None = None
     stall_seconds: int = 0  # 0 = off
     cleanup_local: bool = False  # delete the local dir after a successful, archived run
-    env_files: Tuple[str, ...] = ()
-    env: Tuple[Tuple[str, str], ...] = ()
+    env_files: tuple[str, ...] = ()
+    env: tuple[tuple[str, str], ...] = ()
     append_args: str = ""
     # Slurm resources
-    shards: Optional[int] = 100
-    gres: Optional[str] = None  # overrides shards, e.g. "gpu:1"
+    shards: int | None = 100
+    gres: str | None = None  # overrides shards, e.g. "gpu:1"
     cpus: int = 2
     mem: str = "8G"
     time_limit: str = "7-00:00:00"
-    partition: Optional[str] = None
-    constraint: Optional[str] = None
-    nodelist: Optional[str] = None
-    exclude: Optional[str] = None
-    nice: Optional[int] = None
-    extra_sbatch: Tuple[str, ...] = ()
+    partition: str | None = None
+    constraint: str | None = None
+    nodelist: str | None = None
+    exclude: str | None = None
+    nice: int | None = None
+    extra_sbatch: tuple[str, ...] = ()
     # supervisor timing
     poll_seconds: int = 30
     term_grace_seconds: int = 20
@@ -130,7 +130,7 @@ class RunSpec:
         return f"{base}-{digest}"
 
     @property
-    def best_source(self) -> Optional[str]:
+    def best_source(self) -> str | None:
         if self.best is None:
             return None
         if self.best.source:
@@ -160,8 +160,8 @@ class RunSpec:
             if src is None or src not in self.local_subdirs:
                 raise ValueError("best.source must name one of local_subdirs")
 
-    def to_dict(self) -> Dict[str, Any]:
-        out: Dict[str, Any] = {}
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {}
         for f in fields(self):
             v = getattr(self, f.name)
             if isinstance(v, BestSpec):
@@ -174,12 +174,12 @@ class RunSpec:
         return out
 
     @classmethod
-    def from_dict(cls, raw: Dict[str, Any]) -> "RunSpec":
+    def from_dict(cls, raw: dict[str, Any]) -> RunSpec:
         known = {f.name for f in fields(cls)}
         unknown = set(raw) - known
         if unknown:
             raise ValueError(f"Unknown run setting(s): {', '.join(sorted(unknown))}")
-        kw: Dict[str, Any] = dict(raw)
+        kw: dict[str, Any] = dict(raw)
         if isinstance(kw.get("command"), (list, tuple)):
             kw["command"] = " ".join(shlex.quote(str(a)) for a in kw["command"])
         if isinstance(kw.get("append_args"), (list, tuple)):
@@ -205,9 +205,9 @@ class RunSpec:
         return path
 
 
-def merge_settings(*layers: Dict[str, Any]) -> Dict[str, Any]:
+def merge_settings(*layers: dict[str, Any]) -> dict[str, Any]:
     """Merge setting dicts left to right; ``env`` tables merge key-wise, everything else is replaced."""
-    out: Dict[str, Any] = {}
+    out: dict[str, Any] = {}
     for layer in layers:
         for k, v in layer.items():
             if v is None:
@@ -223,7 +223,7 @@ def merge_settings(*layers: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
-def load_preset(path: Optional[str]) -> Dict[str, Any]:
+def load_preset(path: str | None) -> dict[str, Any]:
     """Load a preset TOML of run defaults (top-level keys are RunSpec fields; ``[best]`` and ``[env]`` tables)."""
     if not path:
         return {}
@@ -238,8 +238,8 @@ def load_preset(path: Optional[str]) -> Dict[str, Any]:
 
 
 # -------------------------------------------------------------------- batch script
-def _sbatch_resource_lines(spec: RunSpec) -> List[str]:
-    lines: List[str] = []
+def _sbatch_resource_lines(spec: RunSpec) -> list[str]:
+    lines: list[str] = []
     if spec.gres:
         lines.append(f"#SBATCH --gres={spec.gres}")
     elif spec.shards:
@@ -280,8 +280,8 @@ def build_run_script(spec: RunSpec, sq_exe: str = "sq") -> str:
     return "\n".join(lines)
 
 
-def build_array_script(specs: List[RunSpec], array_name: str, sq_exe: str = "sq",
-                       log_dir: Optional[Path] = None) -> str:
+def build_array_script(specs: list[RunSpec], array_name: str, sq_exe: str = "sq",
+                       log_dir: Path | None = None) -> str:
     """Render one Slurm array job whose task ``i`` runs ``specs[i]`` (all specs share resources)."""
     if not specs:
         raise ValueError("No runs to submit")
@@ -305,7 +305,7 @@ def build_array_script(specs: List[RunSpec], array_name: str, sq_exe: str = "sq"
 
 
 # -------------------------------------------------------------------- submission helpers
-def active_job_names(user: Optional[str] = None) -> Optional[set]:
+def active_job_names(user: str | None = None) -> set | None:
     """Names of the user's pending/running Slurm jobs (None when squeue is unavailable)."""
     cmd = ["squeue", "-h", "-o", "%j"]
     if user:
@@ -317,7 +317,7 @@ def active_job_names(user: Optional[str] = None) -> Optional[set]:
     return {line.strip() for line in out.splitlines() if line.strip()}
 
 
-def sbatch(script: str) -> Tuple[int, str, str]:
+def sbatch(script: str) -> tuple[int, str, str]:
     proc = subprocess.run(["sbatch", "--parsable"], input=script, text=True, capture_output=True, check=False)
     return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
 
@@ -328,7 +328,7 @@ def prepare_run_dir(spec: RunSpec) -> None:
     spec.write_spec()
 
 
-def specs_from_iterable(raw_runs: Iterable[Dict[str, Any]]) -> List[RunSpec]:
+def specs_from_iterable(raw_runs: Iterable[dict[str, Any]]) -> list[RunSpec]:
     return [RunSpec.from_dict(r) for r in raw_runs]
 
 

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-
-from . import _toml as tomllib
 
 
 @dataclass(frozen=True)
@@ -100,12 +99,12 @@ class ClusterConfig:
     workers: tuple[WorkerNodeConfig, ...]
 
     @classmethod
-    def from_toml(cls, path: str | Path) -> "ClusterConfig":
+    def from_toml(cls, path: str | Path) -> ClusterConfig:
         raw = tomllib.loads(Path(path).read_text(encoding="utf-8"))
         return cls.from_dict(raw)
 
     @classmethod
-    def from_dict(cls, raw: dict[str, Any]) -> "ClusterConfig":
+    def from_dict(cls, raw: dict[str, Any]) -> ClusterConfig:
         mf_raw = raw.get("mainframe", {})
         prof_raw = raw.get("profiler", {})
         workers_raw = raw.get("workers", [])

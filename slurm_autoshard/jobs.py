@@ -2,15 +2,21 @@
 
 A run has two directories:
 
-* the *run dir* on a shared filesystem (``<run_root>/<group>/<name>``): logs, metrics and other small files are
-  written there directly, so every node and the login host see them live;
-* the *local dir* on the node's own disk (``<local_root>/<group>/<name>``): heavy, frequently rewritten state
-  (checkpoints, replay buffers, ...) listed in ``local_subdirs``. Each such subdir is a symlink inside the run dir
-  that resolves to the local dir on whichever node runs the job.
+* the *run dir* on a shared filesystem (``<run_root>/<group>/<name>``), visible from every node and the login host;
+* the *local dir* on the node's own disk (``<local_root>/<group>/<name>``).
 
-The in-job supervisor (`sq exec`, see ``runner.py``) copies the local state to ``<run dir>/last`` every
-``snapshot_every`` seconds and when the job ends, keeps a ``best`` copy selected by a metric, resumes from whichever
-of local state and ``last`` is newer, and requeues the job after a failure.
+``layout`` decides how they are used:
+
+* ``"local"`` (default): the command works entirely in the local dir (``$SQ_RUN_DIR``). The supervisor mirrors it
+  to the run dir every ``mirror_every`` seconds, so logs and metrics stay visible, and keeps a consistent copy in
+  ``<run dir>/last`` every ``snapshot_every`` seconds. If the local disk is missing or nearly full, the command
+  works in the run dir instead; if the shared filesystem stops responding mid-run, the command keeps running
+  locally and the copies catch up later.
+* ``"split"``: the command works in the run dir; only the ``local_subdirs`` (checkpoints, replay buffers, ...) live
+  on the local disk, as symlinks inside the run dir. Specs written before ``layout`` existed load as ``"split"``.
+
+The in-job supervisor (`sq exec`, see ``runner.py``) keeps a ``best`` copy selected by a metric, resumes from
+whichever of the local state and ``last`` is newer, and requeues the job after a failure.
 """
 
 from __future__ import annotations
@@ -28,6 +34,8 @@ from pathlib import Path
 from typing import Any
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+LAYOUTS = ("local", "split")
+RESERVED_NAMES = ("last", "best")  # top-level names in the run dir that belong to the supervisor (plus SPEC_DIRNAME)
 _ENV_KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 SPEC_DIRNAME = ".sq"
 
@@ -44,7 +52,7 @@ class BestSpec:
     key: str
     mode: str = "max"  # "max" or "min"
     smooth: int = 1
-    source: str | None = None  # local subdir to keep (default: the first of local_subdirs)
+    source: str | None = None  # subdir to keep (default: the first of local_subdirs; required for layout "local")
     step_key: str = "step"
     link_min_bytes: int = 1 << 20  # files at least this large are hard-linked locally instead of copied
 
@@ -77,11 +85,17 @@ class RunSpec:
     workdir: str = "."
     run_root: str = "/archive/runs"
     local_root: str = "/scratch/sq"
-    local_subdirs: tuple[str, ...] = ()
+    layout: str = "local"  # "local" or "split" (see the module docstring)
+    local_subdirs: tuple[str, ...] = ()  # layout "split": subdirs (may be nested, e.g. "logs/ckpt") kept locally
+    local_min_free_gb: float = 5.0  # layout "local": use the run dir instead when the local disk has less free
+    mirror_every: int = 300  # layout "local": seconds between mirrors of the local dir to the run dir; 0 = never
     snapshot_every: int = 4 * 3600  # seconds; 0 = only when the job ends
     progress_cmd: str | None = None  # prints a number for the state in $SQ_STATE_DIR; default: newest mtime
     best: BestSpec | None = None
     max_retries: int = 2  # requeues after a failed attempt
+    # A failure after an attempt that ran at least this long and made progress since the previous failure starts
+    # the count again, so occasional crashes (node trouble, driver errors) never exhaust a long run. 0 = never.
+    retry_reset_seconds: int = 3600
     # Stall watchdog: when stall_file (relative to the run dir) has not been modified for stall_seconds while the
     # command runs, the command is stopped and the attempt counts as a failure (snapshot, then requeue).
     stall_file: str | None = None
@@ -103,6 +117,7 @@ class RunSpec:
     nice: int | None = None
     extra_sbatch: tuple[str, ...] = ()
     # supervisor timing
+    usage_every: int = 60  # seconds between samples of the job's cgroup into <run dir>/.sq/usage.json; 0 = off
     poll_seconds: int = 30
     term_grace_seconds: int = 20
     time_limit_signal_seconds: int = 300  # SIGUSR1 this long before the time limit: snapshot and requeue
@@ -145,9 +160,21 @@ class RunSpec:
             raise ValueError(f"Invalid group {self.group!r}")
         if not self.command.strip():
             raise ValueError("Empty command")
+        if self.layout not in LAYOUTS:
+            raise ValueError(f"layout must be one of {', '.join(LAYOUTS)} (got {self.layout!r})")
         for sub in self.local_subdirs:
-            if not _NAME_RE.match(sub) or sub in ("last", "best", SPEC_DIRNAME):
+            parts = sub.split("/")
+            if not all(_NAME_RE.match(p) for p in parts) or parts[0] in (*RESERVED_NAMES, SPEC_DIRNAME):
                 raise ValueError(f"Invalid local subdir {sub!r}")
+        for a in self.local_subdirs:
+            for b in self.local_subdirs:
+                if a != b and b.startswith(a + "/"):
+                    raise ValueError(f"local subdirs {a!r} and {b!r} overlap")
+        if self.layout == "local" and self.local_subdirs:
+            raise ValueError('local_subdirs only apply to layout "split" (layout "local" keeps the whole run local)')
+        for name in ("snapshot_every", "mirror_every", "retry_reset_seconds", "max_retries", "usage_every"):
+            if getattr(self, name) < 0:
+                raise ValueError(f"{name} must be >= 0")
         for key, _ in self.env:
             if not _ENV_KEY_RE.match(key):
                 raise ValueError(f"Invalid environment variable name: {key!r}")
@@ -157,8 +184,12 @@ class RunSpec:
             raise ValueError("stall_seconds needs stall_file")
         if self.best is not None:
             src = self.best_source
-            if src is None or src not in self.local_subdirs:
+            if self.layout == "split" and (src is None or src not in self.local_subdirs):
                 raise ValueError("best.source must name one of local_subdirs")
+            if self.layout == "local":
+                parts = (src or "").split("/")
+                if not src or not all(_NAME_RE.match(p) for p in parts) or parts[0] in (*RESERVED_NAMES, SPEC_DIRNAME):
+                    raise ValueError('layout "local" needs best.source: the subdir of the run to keep (e.g. "ckpt")')
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -180,6 +211,8 @@ class RunSpec:
         if unknown:
             raise ValueError(f"Unknown run setting(s): {', '.join(sorted(unknown))}")
         kw: dict[str, Any] = dict(raw)
+        if kw.get("layout") is None:  # settings that name local_subdirs mean the split layout
+            kw["layout"] = "split" if kw.get("local_subdirs") else "local"
         if isinstance(kw.get("command"), (list, tuple)):
             kw["command"] = " ".join(shlex.quote(str(a)) for a in kw["command"])
         if isinstance(kw.get("append_args"), (list, tuple)):
@@ -195,6 +228,15 @@ class RunSpec:
             if key in kw:
                 kw[key] = tuple(str(x) for x in kw[key])
         return cls(**kw)
+
+    @classmethod
+    def from_saved(cls, raw: dict[str, Any]) -> RunSpec:
+        """Load a spec.json written by `sq run`; specs saved before layouts existed always meant "split"."""
+        return cls.from_dict({"layout": "split", **raw})
+
+    @classmethod
+    def load(cls, path: str | Path) -> RunSpec:
+        return cls.from_saved(json.loads(Path(path).read_text(encoding="utf-8")))
 
     def write_spec(self) -> Path:
         path = self.spec_path

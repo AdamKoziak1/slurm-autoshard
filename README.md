@@ -128,30 +128,38 @@ Configure any framework flags (such as `XLA_PYTHON_CLIENT_PREALLOCATE=false` for
 uv run sq submit examples/sweep.example.toml --gpu-model a10g --dry-run
 ```
 
-### 4. Single Runs with Shared Logs, Local Heavy State, Resume and Best-State Tracking (`sq run`)
+### 4. Single Runs on Local Disk with a Shared Mirror, Resume and Best-State Tracking (`sq run`)
 
-`sq run` submits one command as a Slurm job. Each run gets two directories:
+`sq run` submits one command as a Slurm job. Each run has two directories:
 
-- a **run dir** on shared storage (`<run_root>/<group>/<name>`): logs, metrics and other small files are written
-  there directly, so the login host and every node see them live, with no copy step;
-- a **local dir** on the node's own disk (`<local_root>/<group>/<name>`) for heavy, frequently rewritten state
-  (`local_subdirs`, e.g. checkpoints and replay buffers). Each of these is a symlink inside the run dir that resolves to
-  the local disk of whichever node runs the job.
+- a **run dir** on shared storage (`<run_root>/<group>/<name>`), visible from the login host and every node;
+- a **local dir** on the node's own disk (`<local_root>/<group>/<name>`).
+
+By default (`layout = "local"`) the command works entirely in the local dir (`$SQ_RUN_DIR`), so training never waits
+on the network filesystem. The supervisor mirrors the local dir to the run dir every `mirror_every` seconds (new and
+changed files; files the run deleted are deleted there too), so logs and metrics stay visible from anywhere. If the
+local disk is missing or has less than `local_min_free_gb` free, the command works in the run dir instead; if the
+shared filesystem stops responding mid-run, the command keeps running on local disk and the copies catch up once it
+is back. With `layout = "split"` the command works in the run dir and only the `local_subdirs` (e.g. `checkpoints`,
+`logs/replay`) live on local disk, as symlinks inside the run dir.
 
 Inside the job, `sq exec` supervises the command:
 
-- copies the local state to `<run dir>/last` every `snapshot_every` seconds and whenever the job ends (a consistent
-  copy; large unchanged files are hard-linked to the previous snapshot);
+- copies the state to `<run dir>/last` every `snapshot_every` seconds and whenever the job ends: a consistent copy
+  (repeated until nothing changed during the copy), with large unchanged files hard-linked rather than copied again;
 - on start, resumes from whichever is newer, the node's local state or `<run dir>/last` (copied to local disk first), so
   a requeued or resubmitted run continues on any node. "Newer" is the number printed by `progress_cmd` (run with
   `$SQ_STATE_DIR` set; e.g. read the training step from the latest checkpoint), or the newest file time by default;
 - keeps the state captured when a smoothed metric reaches a new best (`[best]`: a JSON-lines `file`, a `key`,
-  `mode`, `smooth`) under `<run dir>/best`;
-- requeues the job after a failure (up to `max_retries`) and when it reaches its time limit;
+  `mode`, `smooth`, and with the local layout the `source` subdir to keep) under `<run dir>/best`;
+- requeues the job after a failure (up to `max_retries`; the count starts again after an attempt that ran at least
+  `retry_reset_seconds` and made progress, so occasional crashes never exhaust a long run) and when it reaches its
+  time limit;
 - optionally stops a command that has gone silent: when `stall_file` (e.g. `metrics.jsonl`) has not changed for
   `stall_seconds`, the command is stopped and the attempt counts as a failure (final snapshot, then requeue);
-- exports `SQ_RUN_NAME`, `SQ_GROUP`, `SQ_RUN_DIR`, `SQ_LOCAL_DIR`, `SQ_ATTEMPT` and a stable `SQ_RUN_ID` (usable as a
-  tracker run id so a resumed run continues the same tracker run).
+- exports `SQ_RUN_NAME`, `SQ_GROUP`, `SQ_RUN_DIR` (where the command works), `SQ_SHARED_DIR` (the run dir),
+  `SQ_LOCAL_DIR`, `SQ_ATTEMPT` and a stable `SQ_RUN_ID` (usable as a tracker run id so a resumed run continues the same
+  tracker run).
 
 ```bash
 sq run --name lr3e-4_s0 --group lr_sweep --preset my_preset.toml --shards 50 --cpus 4 --mem 12G \
@@ -163,9 +171,10 @@ A preset holds defaults shared by many runs (any `sq run` setting; flags overrid
 ```toml
 run_root = "/archive/runs"
 local_root = "/scratch/sq"
-local_subdirs = ["checkpoints"]
 snapshot_every = 14400
 progress_cmd = "cat $SQ_STATE_DIR/checkpoints/step.txt"
+stall_file = "metrics.jsonl"
+stall_seconds = 7200
 env_files = ["~/.tracker_env"]
 
 [env]
@@ -176,6 +185,7 @@ file = "metrics.jsonl"
 key = "eval/return"
 mode = "max"
 smooth = 5
+source = "checkpoints"
 ```
 
 To run an existing run again from its saved spec (after it used up its retries, or with more memory), use
@@ -197,7 +207,8 @@ shards = 50
 ```
 
 Requirements: `sq` installed on every compute node (the batch script runs `sq exec`), the run root on a filesystem
-shared by all nodes, and a local root on each node's own disk. Setting `kill_wait_seconds` in `cluster.toml` gives the
+shared by all nodes (it must be reachable when a job starts, to read the spec), and a local root on each node's own
+disk. Specs saved before layouts existed keep the split layout. Setting `kill_wait_seconds` in `cluster.toml` gives the
 supervisor time for the final snapshot after `scancel`.
 
 ---

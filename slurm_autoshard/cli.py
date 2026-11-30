@@ -37,6 +37,7 @@ from .scheduler import (
     render_slurm_conf,
     render_slurmdbd_conf,
 )
+from .usage import find_usage_files, usage_rows
 
 
 def _write_or_stdout(text: str, output_path: str | None) -> int:
@@ -97,6 +98,22 @@ def _cmd_profile_compute(args: argparse.Namespace) -> int:
     )
     # [profiler] thresholds come from --cluster when given, else the built-in defaults.
     prof_cfg = ClusterConfig.from_toml(args.cluster).profiler if args.cluster else ProfilerConfig()
+    if args.from_run:
+        # Host CPU, RAM and the run's own GPU memory as measured inside its job (see `sq usage`).
+        files = find_usage_files([Path(args.from_run).expanduser()])
+        if len(files) != 1:
+            print(f"Error: {args.from_run} is not a run dir with .sq/usage.json", file=sys.stderr)
+            return 2
+        measured = json.loads(files[0].read_text(encoding="utf-8")).get("all", {})
+        if args.cpu_cores is None and measured.get("cpu_cores_p90") is not None:
+            args.cpu_cores = float(measured["cpu_cores_p90"])
+        if args.ram_mb is None and measured.get("used_max_bytes"):
+            args.ram_mb = measured["used_max_bytes"] / 2**20
+        if args.vram_mb is None and measured.get("gpu_mem_mb_max"):
+            args.vram_mb = float(measured["gpu_mem_mb_max"])
+    args.cpu_cores = 1.0 if args.cpu_cores is None else args.cpu_cores
+    args.ram_mb = 4096.0 if args.ram_mb is None else args.ram_mb
+    args.vram_mb = 2048.0 if args.vram_mb is None else args.vram_mb
     if args.live_nvml:
         result = run_live_nvml_probe(
             fingerprint=fp,
@@ -138,6 +155,35 @@ def _cmd_profile_compute(args: argparse.Namespace) -> int:
             indent=2,
         )
     )
+    return 0
+
+
+def _cmd_usage(args: argparse.Namespace) -> int:
+    paths = [Path(p).expanduser() for p in args.paths] or [Path(RunSpec.run_root).expanduser()]
+    rows = usage_rows(find_usage_files(paths), headroom=args.headroom)
+    if args.status:
+        rows = [r for r in rows if r["status"] in args.status]
+    if args.json:
+        print(json.dumps(rows, indent=1))
+        return 0
+    if not rows:
+        print("No measured runs found (runs record .sq/usage.json while they run under `sq exec`).")
+        return 0
+
+    def f(v, fmt="{:.1f}"):
+        return "-" if v is None else fmt.format(v)
+
+    head = ("run", "status", "node", "mem_req", "used_now", "used_max", "cache", "suggest", "ooms", "cpus",
+            "cpu_p90", "gpu_mb", "hours", "verdict")
+    table = [head] + [(
+        r["run"][:40], r["status"], r["node"] or "-", f(r["mem_req_gb"], "{:.0f}"), f(r["used_now_gb"]),
+        f(r["used_max_gb"]), f(r["cache_gb"]), str(r["suggest_gb"]), str(r["oom_kills"]), f(r["cpus"], "{}"),
+        f(r["cpu_p90"]), f(r["gpu_mb"], "{:.0f}"), f(r["hours"]), r["verdict"]) for r in rows]
+    widths = [max(len(row[i]) for row in table) for i in range(len(head))]
+    for row in table:
+        print("  ".join(c.ljust(widths[i]) for i, c in enumerate(row)).rstrip())
+    print(f"\nmemory in GB; used = anon + shmem (cache is reclaimable); suggest = max used over all attempts x "
+          f"{args.headroom:g}, rounded up")
     return 0
 
 
@@ -190,6 +236,7 @@ def _run_settings_from_args(args: argparse.Namespace) -> dict:
         "workdir": args.workdir,
         "run_root": args.run_root,
         "local_root": args.local_root,
+        "layout": args.layout,
         "local_subdirs": args.local_subdir or None,
         "snapshot_every": args.snapshot_every,
         "max_retries": args.max_retries,
@@ -267,7 +314,7 @@ def _cmd_resubmit(args: argparse.Namespace) -> int:
                            ("max_retries", args.max_retries), ("nodelist", args.nodelist), ("exclude", args.exclude)):
             if value is not None:
                 raw[key] = value or None if key in ("nodelist", "exclude") else value
-        spec = RunSpec.from_dict(raw)
+        spec = RunSpec.from_saved(raw)
         spec.validate()
     except (ValueError, KeyError, OSError) as e:
         print(f"Error: {e}", file=sys.stderr)
@@ -449,11 +496,24 @@ def build_parser() -> argparse.ArgumentParser:
                              "host CPU and RAM still come from --cpu-cores / --ram-mb)")
     p_prof.add_argument("--gpu-index", type=int, default=0)
     p_prof.add_argument("--warmup-seconds", type=int, default=0)
+    p_prof.add_argument("--from-run", metavar="RUN_DIR",
+                        help="Take CPU cores (p90), peak host RAM and GPU memory from a run's measured "
+                             ".sq/usage.json (flags still override)")
     p_prof.add_argument("--sm-pct", type=float, default=50.0)
-    p_prof.add_argument("--vram-mb", type=float, default=2048.0)
-    p_prof.add_argument("--cpu-cores", type=float, default=1.0, help="Measured CPU cores used by one run")
-    p_prof.add_argument("--ram-mb", type=float, default=4096.0, help="Measured peak host RAM of one run (MiB)")
+    p_prof.add_argument("--vram-mb", type=float, help="GPU memory of one run (MiB; default 2048)")
+    p_prof.add_argument("--cpu-cores", type=float, help="CPU cores used by one run (default 1)")
+    p_prof.add_argument("--ram-mb", type=float, help="Peak host RAM of one run (MiB; default 4096)")
     p_prof.set_defaults(func=_cmd_profile_compute)
+
+    p_usage = sub.add_parser(
+        "usage",
+        help="Requested versus measured memory, CPU and GPU memory of runs (from their .sq/usage.json)",
+    )
+    p_usage.add_argument("paths", nargs="*", help="Run dirs, group dirs or a run root (default: the default run root)")
+    p_usage.add_argument("--status", action="append", help="Only runs in this state (repeatable, e.g. running)")
+    p_usage.add_argument("--headroom", type=float, default=1.3, help="Suggested memory = max used x this")
+    p_usage.add_argument("--json", action="store_true")
+    p_usage.set_defaults(func=_cmd_usage)
 
     p_list = sub.add_parser("profiles", help="List cached workload resource profiles")
     p_list.set_defaults(func=_cmd_profiles_list)
@@ -493,7 +553,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.add_argument("--workdir")
     p_run.add_argument("--run-root", help="Shared root for run dirs (small files written live)")
     p_run.add_argument("--local-root", help="Node-local root for heavy state")
-    p_run.add_argument("--local-subdir", action="append", help="Run-dir subdir kept on local disk (repeatable)")
+    p_run.add_argument("--layout", choices=["local", "split"],
+                       help="local (default): the whole run works on local disk, mirrored to the run dir; "
+                            "split: only --local-subdir dirs are local")
+    p_run.add_argument("--local-subdir", action="append",
+                       help="With --layout split: run-dir subdir kept on local disk (repeatable, may be nested)")
     p_run.add_argument("--snapshot-every", type=int, help="Seconds between copies of local state to <run>/last")
     p_run.add_argument("--max-retries", type=int)
     p_run.add_argument("--stall-file", help="Run-dir file the command keeps writing (e.g. metrics.jsonl)")

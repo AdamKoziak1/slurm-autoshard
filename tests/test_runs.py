@@ -17,6 +17,7 @@ from slurm_autoshard.cli import main as cli_main
 from slurm_autoshard.cli import sweep_run_specs
 from slurm_autoshard.jobs import BestSpec, RunSpec, build_array_script, build_run_script, merge_settings
 from slurm_autoshard.runner import Supervisor
+from slurm_autoshard.usage import UsageTracker, find_usage_files, job_cgroup_from, parse_mem_gb, read_cgroup, usage_rows
 
 # A stand-in trainer: resumes from <run>/ckpt/latest, writes one checkpoint dir per step (with a 2 MiB "weights"
 # file and a small pointer file rewritten in place), appends a score per step, optionally fails at a given step.
@@ -373,6 +374,147 @@ class TestSupervisor(RunTestBase):
         self.assertEqual(self.state(spec)["status"], "stopped")
         snap = (spec.run_dir / "last" / "ckpt" / "latest").read_text()
         self.assertEqual(snap, latest.read_text())
+
+
+class TestLocalLayout(RunTestBase):
+    def local_spec(self, **kw) -> RunSpec:
+        return self.spec(layout="local", local_subdirs=(), **kw)
+
+    def test_settings_choose_layout_and_old_saved_specs_stay_split(self) -> None:
+        self.assertEqual(RunSpec.from_dict({"name": "a", "command": "true"}).layout, "local")
+        self.assertEqual(RunSpec.from_dict({"name": "a", "command": "true", "local_subdirs": ["ckpt"]}).layout,
+                         "split")
+        self.assertEqual(RunSpec.from_saved({"name": "a", "command": "true"}).layout, "split")
+        self.assertEqual(RunSpec.from_saved(self.local_spec().to_dict()).layout, "local")
+        with self.assertRaises(ValueError):
+            RunSpec.from_dict({"name": "a", "command": "true", "layout": "local", "local_subdirs": ["ckpt"]}).validate()
+        with self.assertRaises(ValueError):  # the local layout must be told which subdir holds the best state
+            self.local_spec(best={"file": "scores.jsonl", "key": "x"}).validate()
+
+    def test_whole_run_is_local_mirrored_and_snapshotted(self) -> None:
+        spec = self.local_spec()
+        self.assertEqual(self.run_sup(spec, STEPS=4), 0)
+        self.assertTrue((spec.local_dir / "ckpt" / "latest").exists())
+        self.assertFalse((spec.run_dir / "ckpt").is_symlink())
+        self.assertEqual((spec.run_dir / "ckpt" / "latest").read_text(), "4")  # mirrored
+        self.assertEqual(len((spec.run_dir / "scores.jsonl").read_text().splitlines()), 4)
+        self.assertFalse((spec.run_dir / "ckpt" / "2").exists())  # deleted locally, so deleted in the mirror
+        last = spec.run_dir / "last"
+        self.assertEqual((last / "ckpt" / "latest").read_text(), "4")
+        self.assertFalse((last / ".sq").exists())
+        # Large unchanged files in `last` are hard links to the mirror (one copy on the shared filesystem).
+        self.assertEqual(os.stat(last / "ckpt" / "4" / "weights.bin").st_ino,
+                         os.stat(spec.run_dir / "ckpt" / "4" / "weights.bin").st_ino)
+        self.assertEqual(self.state(spec)["status"], "done")
+
+    def test_resume_on_another_node_and_inputs_are_seeded(self) -> None:
+        spec = self.local_spec()
+        spec.run_dir.mkdir(parents=True)
+        (spec.run_dir / "config.yaml").write_text("lr: 1")  # placed before the first start
+        self.assertEqual(self.run_sup(spec, STEPS=3), 0)
+        self.assertEqual((spec.local_dir / "config.yaml").read_text(), "lr: 1")
+        moved = self.local_spec(local_root=str(self.root / "node2"))
+        self.assertEqual(self.run_sup(moved, STEPS=2), 0)
+        self.assertEqual(self.starts(spec), [0, 3])
+        self.assertEqual((spec.run_dir / "ckpt" / "latest").read_text(), "5")
+        self.assertEqual((spec.run_dir / "config.yaml").read_text(), "lr: 1")
+
+    def test_mirror_leaves_foreign_files_alone(self) -> None:
+        spec = self.local_spec()
+        sup = Supervisor(spec, in_slurm=False, log=self.log)
+        sup.setup_layout()
+        (spec.local_dir / "slurm-7.out").write_text("stale")
+        (spec.local_dir / "notes.txt").write_text("old")
+        os.utime(spec.local_dir / "notes.txt", (1, 1))
+        (spec.run_dir / "slurm-7.out").write_text("live output")
+        (spec.run_dir / "notes.txt").write_text("edited in the run dir")
+        sup.mirror()
+        self.assertEqual((spec.run_dir / "slurm-7.out").read_text(), "live output")
+        self.assertEqual((spec.run_dir / "notes.txt").read_text(), "edited in the run dir")
+
+    def test_falls_back_to_the_run_dir_without_usable_local_disk(self) -> None:
+        spec = self.local_spec(local_min_free_gb=1e9)
+        self.assertEqual(self.run_sup(spec, STEPS=3), 0)
+        self.assertFalse((spec.local_dir / "ckpt").exists())
+        self.assertEqual((spec.run_dir / "ckpt" / "latest").read_text(), "3")
+        self.assertEqual((spec.run_dir / "last" / "ckpt" / "latest").read_text(), "3")
+        self.assertEqual(self.run_sup(spec, STEPS=2), 0)
+        self.assertEqual(self.starts(spec), [0, 3])
+        events = [json.loads(l) for l in (spec.run_dir / ".sq" / "events.jsonl").read_text().splitlines()]
+        self.assertEqual(sum(e["event"] == "local_unavailable" for e in events), 2)
+
+    def test_best_with_local_layout(self) -> None:
+        spec = self.local_spec(best={"file": "scores.jsonl", "key": "episode/score", "source": "ckpt"})
+        self.assertEqual(self.run_sup(spec, STEPS=4, SCORES="1,5,2,3"), 0)
+        meta = json.loads((spec.run_dir / "best" / ".sq-best.json").read_text())
+        self.assertEqual((meta["value"], meta["step"]), (5.0, 2))
+
+
+class TestRetriesAndNesting(RunTestBase):
+    def test_failure_count_restarts_after_a_long_attempt_with_progress(self) -> None:
+        spec = self.spec(max_retries=5, retry_reset_seconds=1)
+        self.run_sup(spec, STEPS=5, FAIL_AT=2)
+        self.assertEqual(self.state(spec)["failures"], 1)
+        self.run_sup(spec, STEPS=9, FAIL_AT=6, DELAY=0.4, SLURM_RESTART_COUNT=1)  # 4 steps, over 1 s: reset
+        self.assertEqual(self.state(spec)["failures"], 1)
+        self.run_sup(spec, STEPS=9, FAIL_AT=7, SLURM_RESTART_COUNT=2)  # fails at once: counts
+        self.assertEqual(self.state(spec)["failures"], 2)
+
+    def test_nested_local_subdir(self) -> None:
+        spec = self.spec(local_subdirs=("logs/ckpt",), progress_cmd='cat "$SQ_STATE_DIR/logs/ckpt/latest"',
+                         command=f"env RUN={self.trainer} sh -c 'SQ_RUN_DIR=$SQ_RUN_DIR/logs {sys.executable} $RUN'")
+        self.assertEqual(self.run_sup(spec, STEPS=3), 0)
+        self.assertTrue((spec.run_dir / "logs" / "ckpt").is_symlink())
+        self.assertEqual((spec.run_dir / "last" / "logs" / "ckpt" / "latest").read_text(), "3")
+        moved = self.spec(local_subdirs=("logs/ckpt",), progress_cmd=spec.progress_cmd, command=spec.command,
+                          local_root=str(self.root / "node2"))
+        self.assertEqual(self.run_sup(moved, STEPS=1), 0)
+        self.assertEqual((moved.local_dir / "logs" / "ckpt" / "latest").read_text(), "4")
+        with self.assertRaises(ValueError):
+            self.spec(local_subdirs=("logs", "logs/ckpt")).validate()
+        with self.assertRaises(ValueError):
+            self.spec(local_subdirs=("../x",)).validate()
+
+
+class TestUsage(RunTestBase):
+    def fake_cgroup(self, anon_gb: float, cpu_s: float, ooms: int = 0) -> Path:
+        cg = self.root / "cg" / "job_42"
+        (cg / "step_batch").mkdir(parents=True, exist_ok=True)
+        gb = 2**30
+        (cg / "memory.stat").write_text(f"anon {int(anon_gb * gb)}\nfile {3 * gb}\nshmem {gb // 2}\n")
+        (cg / "cpu.stat").write_text(f"usage_usec {int(cpu_s * 1e6)}\nuser_usec 1\n")
+        (cg / "memory.events").write_text(f"low 0\noom 0\noom_kill {ooms}\n")
+        (cg / "memory.peak").write_text(str(12 * gb))
+        (cg / "memory.max").write_text(str(16 * gb))
+        (cg / "step_batch" / "cgroup.procs").write_text("123\n456\n")
+        return cg
+
+    def test_job_cgroup_from_proc_line(self) -> None:
+        line = "0::/system.slice/node-1_slurmstepd.scope/job_42/step_batch/user/task_0\n"
+        self.assertEqual(job_cgroup_from(line, Path("/sys/fs/cgroup")),
+                         Path("/sys/fs/cgroup/system.slice/node-1_slurmstepd.scope/job_42"))
+        self.assertIsNone(job_cgroup_from("0::/user.slice/user-1.slice/session-3.scope\n"))
+
+    def test_tracker_and_report(self) -> None:
+        cg = self.fake_cgroup(anon_gb=9.5, cpu_s=100)
+        r = read_cgroup(cg)
+        self.assertEqual((r["used"], r["pids"], r["limit"]), (10 * 2**30, {123, 456}, 16 * 2**30))
+        prev = {"all": {"used_max_bytes": 11 * 2**30, "oom_kills": 1, "hours": 5.0}}
+        tr = UsageTracker(cg, cpus=2, previous=prev, gpu=False)
+        self.assertTrue(tr.sample())
+        self.fake_cgroup(anon_gb=7.5, cpu_s=101)
+        tr.sample()
+        spec = self.spec(mem="16G", cpus=2)
+        spec.run_dir.mkdir(parents=True)
+        spec.write_spec()
+        tr.write(spec.run_dir / ".sq" / "usage.json")
+        u = json.loads((spec.run_dir / ".sq" / "usage.json").read_text())
+        self.assertEqual((u["used_max_bytes"], u["used_bytes"]), (10 * 2**30, 8 * 2**30))
+        self.assertEqual((u["all"]["used_max_bytes"], u["all"]["oom_kills"]), (11 * 2**30, 1))
+        rows = usage_rows(find_usage_files([self.root / "shared"]))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]["suggest_gb"], rows[0]["verdict"]), (15, "TIGHT"))  # 11 GB x 1.3; an OOM kill
+        self.assertEqual(parse_mem_gb("1500M"), 1500 / 1024)
 
 
 if __name__ == "__main__":

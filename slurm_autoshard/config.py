@@ -10,14 +10,10 @@ from typing import Any
 
 @dataclass(frozen=True)
 class MainframeConfig:
-    """Control-plane node running slurmctld, the SQLite profile cache, and NFS exports."""
+    """Control-plane node running slurmctld (and, optionally, slurmdbd)."""
 
     hostname: str = "mainframe"
     control_addr: str = "127.0.0.1"
-    shared_dir: str = "/shared"
-    archive_dir: str = "/archive"
-    state_db: str = "~/.local/share/slurm-autoshard/profiles.sqlite3"
-    events_log: str = "~/.local/share/slurm-autoshard/events.jsonl"
     slurm_user: str = "slurm"
     def_mem_per_cpu_mb: int | None = None
     srun_port_range: str = "60001-63000"
@@ -113,10 +109,6 @@ class ClusterConfig:
         mainframe = MainframeConfig(
             hostname=mf_raw.get("hostname", "mainframe"),
             control_addr=mf_raw.get("control_addr", "127.0.0.1"),
-            shared_dir=mf_raw.get("shared_dir", "/shared"),
-            archive_dir=mf_raw.get("archive_dir", "/archive"),
-            state_db=mf_raw.get("state_db", "~/.local/share/slurm-autoshard/profiles.sqlite3"),
-            events_log=mf_raw.get("events_log", "~/.local/share/slurm-autoshard/events.jsonl"),
             slurm_user=mf_raw.get("slurm_user", "slurm"),
             def_mem_per_cpu_mb=int(def_mem_raw) if def_mem_raw is not None else None,
             srun_port_range=mf_raw.get("srun_port_range", "60001-63000"),

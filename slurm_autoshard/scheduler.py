@@ -2,12 +2,10 @@
 
 from __future__ import annotations
 
-import json
 import os
 import re
 import socket
 import subprocess
-import time
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -100,6 +98,9 @@ def resolve_slurm_constraints(sweep: SweepSpec, min_vram_mb: int = 0) -> str | N
 
     if not features:
         return None
+    if len(features) > 1:
+        # Slurm reads & and | left to right, so "a&b|c" means (a&b)|c: bracket each alternative list.
+        features = [f"({f})" if "|" in f and not f.startswith("(") else f for f in features]
     return "&".join(features)
 
 
@@ -439,20 +440,12 @@ def detect_local_cluster_toml(
     feats = _infer_gpu_features(min_vram, first_cc)
     feats_toml = ", ".join(f'"{f}"' for f in feats)
 
-    home = Path.home()
-    shared_dir = str(home / "shared")
-    archive_dir = str(home / "archive")
-
     return (
         f"# Auto-generated single-node topology by `sq init --local`\n"
         f'cluster_name = "{cluster_name}"\n\n'
         f"[mainframe]\n"
         f'hostname = "{host}"\n'
-        f'control_addr = "127.0.0.1"\n'
-        f'shared_dir = "{shared_dir}"\n'
-        f'archive_dir = "{archive_dir}"\n'
-        f'state_db = "~/.local/share/slurm-autoshard/profiles.sqlite3"\n'
-        f'events_log = "~/.local/share/slurm-autoshard/events.jsonl"\n\n'
+        f'control_addr = "127.0.0.1"\n\n'
         f"[profiler]\n"
         f"shards_per_gpu = 100\n"
         f"warmup_seconds = 180\n"
@@ -471,40 +464,3 @@ def detect_local_cluster_toml(
         f"features = [{feats_toml}]\n"
         f"weight = 10\n"
     )
-
-
-def check_metrics_for_stall(
-    metrics_jsonl_path: str | Path,
-    fps_key: str = "fps/train",
-    events_log_path: str | Path | None = None,
-    job_id: str = "unknown",
-) -> bool:
-    """Inspect a run's `metrics.jsonl` for 0-throughput training stalls and emit an event if stalled."""
-    path = Path(metrics_jsonl_path)
-    if not path.exists():
-        return False
-
-    last_fps: float | None = None
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        record = json.loads(line)
-        if fps_key in record:
-            last_fps = float(record[fps_key])
-
-    is_stalled = last_fps is not None and last_fps <= 0.0
-    if is_stalled and events_log_path is not None:
-        ev_path = Path(events_log_path).expanduser()
-        ev_path.parent.mkdir(parents=True, exist_ok=True)
-        event = {
-            "timestamp": time.time(),
-            "event": "stalled_run",
-            "job_id": job_id,
-            "metrics_path": str(path),
-            "fps_key": fps_key,
-            "measured_fps": last_fps,
-        }
-        with ev_path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(event) + "\n")
-    return is_stalled

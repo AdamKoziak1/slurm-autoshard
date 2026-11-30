@@ -8,9 +8,9 @@ Academic and research ML clusters frequently combine multiple GPU architectures 
 
 `slurm-autoshard` automates this workflow while staying completely framework- and tracker-agnostic:
 1. **Multi-Node or Single-Machine Topology:** Supports either a dedicated control-plane node (`slurmctld` + NFS `/shared` and `/archive`) managing heterogeneous GPU workers, or a standalone single-machine workstation generated in one command via `sq init --local`.
-2. **Post-JIT NVML Auto-Profiling:** Workloads are fingerprinted by `(project, model_size, env_backend, batch_or_train_ratio, dtype)`. On an unseen fingerprint, `sq` waits past JIT compilation warmup, samples live NVML (`nvidia-smi`) SM compute utilization, peak VRAM, and CPU core usage, and caches the resulting shard count (`1..100` shards per GPU) in SQLite.
+2. **Shard Sizing from Measurements:** Workloads are fingerprinted by `(project, model_size, env_backend, batch_or_train_ratio, dtype)`. `sq profile` turns measured GPU utilization, peak VRAM, CPU cores and host RAM into a shard count (`1..100` shards per GPU) plus CPU and memory requests, and caches the result in SQLite. With `--live-nvml` it samples utilization and VRAM from `nvidia-smi` on the machine it runs on (whole-GPU numbers, so probe a GPU that runs only that workload, after its warmup); CPU and RAM are always the values you pass.
 3. **Architecture-Aware Precision Routing:** Automatically routes `bfloat16` sweeps (`--constraint="bf16"`) to Ampere/Hopper workers while prioritizing older Turing workers (via Slurm node `Weight`s) for `float32` jobs so `bf16`-capable hardware stays available.
-4. **Framework-Agnostic Execution (`uv` & Apptainer):** Generates `sbatch` array scripts with generic `env_files` sourcing (for chmod-0600 credentials or site defaults), arbitrary `[env]` exports (for JAX/PyTorch memory flags, W&B/MLflow variables, etc.), thread-cap guards (`OMP_NUM_THREADS`), and a 0-throughput stalled-run watchdog.
+4. **Framework-Agnostic Execution (`uv` & Apptainer):** Generates `sbatch` array scripts with generic `env_files` sourcing (for chmod-0600 credentials or site defaults), arbitrary `[env]` exports (for JAX/PyTorch memory flags, W&B/MLflow variables, etc.), and thread-cap guards (`OMP_NUM_THREADS`). `sq run` (below) adds resume, snapshots, requeue and a stalled-run watchdog.
 
 ---
 
@@ -98,7 +98,8 @@ uv run sq init --local --out-dir ./slurm-local
 ### 2. Record or Probe a Workload Resource Profile
 
 ```bash
-# Compute and cache a shard profile from measured telemetry (or pass --live-nvml on a worker):
+# Compute and cache a shard profile from measured telemetry (--live-nvml reads utilization and VRAM from this
+# machine's GPU instead of --sm-pct / --vram-mb; --cluster cluster.toml applies its [profiler] thresholds):
 uv run sq profile \
   --project my_project \
   --model-size medium \
@@ -109,13 +110,17 @@ uv run sq profile \
   --gpu-vram-mb 24576 \
   --sm-pct 91.0 \
   --vram-mb 2450.0 \
-  --cpu-cores 0.8
+  --cpu-cores 0.8 \
+  --ram-mb 5200
 
 # Inspect cached profiles:
 uv run sq profiles
 ```
 
 ### 3. Generate & Submit a Shard-Aware Sweep (`sweep.toml`)
+
+This is the plain form: one `sbatch` array with the cached shard count, and no supervisor (no resume, snapshots or
+requeue). For those, give the sweep a `[run]` table as described in the next section.
 
 Configure any framework flags (such as `XLA_PYTHON_CLIENT_PREALLOCATE=false` for JAX or PyTorch allocator settings) and experiment tracker variables (W&B, MLflow, etc.) in your site-local `sweep.toml` via `env_files` and `[env]`, or override them on the CLI with `--env-file` / `--env`:
 

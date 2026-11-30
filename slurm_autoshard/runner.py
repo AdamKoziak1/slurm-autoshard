@@ -169,7 +169,8 @@ class Supervisor:
         so the copy is a consistent view of state that is being rewritten. Large files identical (size and
         mtime in ns) to the previous copy are hard-linked from it instead of copied."""
         link_min = self.spec.best.link_min_bytes if self.spec.best is not None else 1 << 20
-        for attempt in range(4):
+        missing: FileNotFoundError | None = None
+        for _attempt in range(4):
             if tmp.exists():
                 shutil.rmtree(tmp)
             tmp.mkdir(parents=True)
@@ -179,11 +180,17 @@ class Supervisor:
                     ld = (prev / sub if sub else prev) if (prev is not None and link_from_prev) else None
                     _copy_tree(src, tmp / sub if sub else tmp, ld, link_min)
                 after = {sub: _manifest(src) for src, sub in subs}
-            except FileNotFoundError:
-                continue  # a file vanished mid-copy (state being rewritten): try again
+            except FileNotFoundError as e:
+                missing = e  # a file vanished mid-copy (state being rewritten): try again
+                continue
             if before == after:
                 return
-        self.log("warning: state kept changing during the copy; keeping the last pass")
+            missing = None
+        if missing is not None:
+            # The last pass stopped part-way, so tmp is incomplete: never publish it as a snapshot.
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise OSError(f"state kept changing during the copy (last pass incomplete: {missing})")
+        self.log("warning: state kept changing during the copy; keeping the last (complete) pass")
 
     def _swap_in(self, tmp: Path, kind: str) -> None:
         final = self.run_dir / kind

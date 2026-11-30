@@ -20,7 +20,6 @@ from slurm_autoshard.profiler import (
 from slurm_autoshard.scheduler import (
     SweepSpec,
     build_sbatch_script,
-    check_metrics_for_stall,
     detect_local_cluster_toml,
     render_cgroup_conf,
     render_gres_conf,
@@ -180,13 +179,14 @@ class TestSlurmAutoshard(unittest.TestCase):
         cgroup = render_cgroup_conf()
         self.assertIn("ConstrainDevices=yes", cgroup)
 
-        with tempfile.TemporaryDirectory() as tmpdir:
-            metrics_file = Path(tmpdir) / "metrics.jsonl"
-            events_file = Path(tmpdir) / "events.jsonl"
-            metrics_file.write_text('{"step": 100, "fps/train": 0.0}\n', encoding="utf-8")
-            stalled = check_metrics_for_stall(metrics_file, events_log_path=events_file, job_id="123_0")
-            self.assertTrue(stalled)
-            self.assertTrue(events_file.exists())
+    def test_vram_alternatives_are_bracketed_when_combined_with_other_features(self) -> None:
+        """Slurm reads & and | left to right, so an alternative list joined to another feature needs brackets."""
+        fp = Fingerprint(project="p", model_size="m", env_backend="e", batch_or_train_ratio="1", dtype="bfloat16")
+        sweep = SweepSpec(name="big", command="train.py", fingerprint=fp)
+        self.assertEqual(resolve_slurm_constraints(sweep, min_vram_mb=20000), "bf16&(vram24|vram40|vram80)")
+        fp32 = dataclasses.replace(fp, dtype="float32")
+        self.assertEqual(resolve_slurm_constraints(dataclasses.replace(sweep, fingerprint=fp32), min_vram_mb=20000),
+                         "vram24|vram40|vram80")
 
     def test_single_vm_init_local_generator(self) -> None:
         toml_text = detect_local_cluster_toml(

@@ -3,10 +3,6 @@ cluster_name = "hetero-ml-cluster"
 [mainframe]
 hostname = "slurm-ctrl"
 control_addr = "10.0.0.10"
-shared_dir = "/shared"
-archive_dir = "/archive"
-state_db = "~/.local/share/slurm-autoshard/profiles.sqlite3"
-events_log = "~/.local/share/slurm-autoshard/events.jsonl"
 # kill_wait_seconds = 120          # grace between SIGTERM and SIGKILL (lets `sq exec` take its final snapshot)
 # accounting_host = "slurm-ctrl"   # enable job accounting through slurmdbd (sacct, seff)
 # select_type_parameters = ["CR_Core_Memory", "CR_Pack_Nodes", "LL_SHARED_GRES"]  # LL_SHARED_GRES: shard jobs go to the least loaded GPU

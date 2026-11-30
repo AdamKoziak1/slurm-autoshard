@@ -95,14 +95,18 @@ def _cmd_profile_compute(args: argparse.Namespace) -> int:
         batch_or_train_ratio=args.ratio,
         dtype=args.dtype,
     )
+    # [profiler] thresholds come from --cluster when given, else the built-in defaults.
+    prof_cfg = ClusterConfig.from_toml(args.cluster).profiler if args.cluster else ProfilerConfig()
     if args.live_nvml:
         result = run_live_nvml_probe(
             fingerprint=fp,
             gpu_model=args.gpu_model,
             gpu_vram_mb=args.gpu_vram_mb,
             gpu_index=args.gpu_index,
-            config=ProfilerConfig(warmup_seconds=args.warmup_seconds),
+            config=replace(prof_cfg, warmup_seconds=args.warmup_seconds),
             skip_warmup=(args.warmup_seconds <= 0),
+            cpu_cores_used=args.cpu_cores,
+            ram_used_mb=args.ram_mb,
         )
     else:
         sample = TelemetrySample(
@@ -116,6 +120,7 @@ def _cmd_profile_compute(args: argparse.Namespace) -> int:
             gpu_model=args.gpu_model,
             gpu_vram_mb=args.gpu_vram_mb,
             samples=[sample],
+            config=prof_cfg,
         )
 
     db = ResourceDatabase(args.db)
@@ -438,13 +443,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_prof.add_argument("--dtype", default="float32")
     p_prof.add_argument("--gpu-model", required=True)
     p_prof.add_argument("--gpu-vram-mb", type=int, required=True)
-    p_prof.add_argument("--live-nvml", action="store_true", help="Sample local GPU via nvidia-smi")
+    p_prof.add_argument("--cluster", help="cluster.toml whose [profiler] thresholds to use (default: built-in)")
+    p_prof.add_argument("--live-nvml", action="store_true",
+                        help="Sample this machine's GPU via nvidia-smi for utilization and VRAM (whole-GPU numbers; "
+                             "host CPU and RAM still come from --cpu-cores / --ram-mb)")
     p_prof.add_argument("--gpu-index", type=int, default=0)
     p_prof.add_argument("--warmup-seconds", type=int, default=0)
     p_prof.add_argument("--sm-pct", type=float, default=50.0)
     p_prof.add_argument("--vram-mb", type=float, default=2048.0)
-    p_prof.add_argument("--cpu-cores", type=float, default=1.0)
-    p_prof.add_argument("--ram-mb", type=float, default=4096.0)
+    p_prof.add_argument("--cpu-cores", type=float, default=1.0, help="Measured CPU cores used by one run")
+    p_prof.add_argument("--ram-mb", type=float, default=4096.0, help="Measured peak host RAM of one run (MiB)")
     p_prof.set_defaults(func=_cmd_profile_compute)
 
     p_list = sub.add_parser("profiles", help="List cached workload resource profiles")

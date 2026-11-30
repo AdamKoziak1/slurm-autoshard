@@ -336,6 +336,26 @@ class TestSupervisor(RunTestBase):
         self.assertEqual(os.stat(spec.run_dir / "last" / "ckpt" / "big.bin").st_ino, ino1)
         self.assertEqual((spec.run_dir / "last" / "ckpt" / "latest").read_text(), "2")
 
+    def test_incomplete_copy_never_replaces_the_previous_snapshot(self) -> None:
+        from unittest import mock
+
+        from slurm_autoshard import runner
+
+        spec = self.spec()
+        sup = Supervisor(spec, in_slurm=False, log=self.log)
+        sup.setup_layout()
+        ck = spec.local_dir / "ckpt"
+        (ck / "latest").write_text("1")
+        self.assertTrue(sup.snapshot("t1"))
+        (ck / "latest").write_text("2")
+        # Every pass loses a file part-way: the snapshot must fail and <run dir>/last keep the earlier copy.
+        with mock.patch.object(runner, "_copy_tree", side_effect=FileNotFoundError("gone")):
+            self.assertFalse(sup.snapshot("t2"))
+        self.assertEqual((spec.run_dir / "last" / "ckpt" / "latest").read_text(), "1")
+        self.assertFalse((spec.run_dir / ".sq" / "last.tmp").exists())
+        self.assertTrue(sup.snapshot("t3"))
+        self.assertEqual((spec.run_dir / "last" / "ckpt" / "latest").read_text(), "2")
+
     def test_sigterm_stops_child_and_takes_final_snapshot(self) -> None:
         spec = self.spec(term_grace_seconds=5)
         spec.run_dir.mkdir(parents=True)

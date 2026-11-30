@@ -125,8 +125,13 @@ def compute_shard_allocation(
     )
 
 
-def sample_local_nvml_once(gpu_index: int = 0) -> TelemetrySample:
-    """Query `nvidia-smi` for live SM utilization (%) and memory used (MiB) on `gpu_index`."""
+def sample_local_nvml_once(gpu_index: int = 0, cpu_cores_used: float = 1.0,
+                           ram_used_mb: float = 4096.0) -> TelemetrySample:
+    """Query `nvidia-smi` for live SM utilization (%) and memory used (MiB) on `gpu_index`.
+
+    Both numbers are for the whole GPU, so probe a GPU that runs only the workload being profiled. nvidia-smi does
+    not report host CPU or RAM: `cpu_cores_used` and `ram_used_mb` are passed through as given by the caller
+    (e.g. from `sacct` or `ps` for a finished or running job)."""
     cmd = [
         "nvidia-smi",
         f"--id={gpu_index}",
@@ -139,8 +144,8 @@ def sample_local_nvml_once(gpu_index: int = 0) -> TelemetrySample:
     return TelemetrySample(
         sm_util_pct=float(sm_str),
         vram_used_mb=float(mem_str),
-        cpu_cores_used=1.0,
-        ram_used_mb=4096.0,
+        cpu_cores_used=cpu_cores_used,
+        ram_used_mb=ram_used_mb,
     )
 
 
@@ -151,6 +156,8 @@ def run_live_nvml_probe(
     gpu_index: int = 0,
     config: ProfilerConfig | None = None,
     skip_warmup: bool = False,
+    cpu_cores_used: float = 1.0,
+    ram_used_mb: float = 4096.0,
 ) -> ProfileResult:
     """Wait for post-JIT warmup if requested, then sample NVML across the window."""
     cfg = config or ProfilerConfig()
@@ -160,7 +167,7 @@ def run_live_nvml_probe(
     num_samples = max(1, cfg.sample_window_seconds // max(1, cfg.sample_interval_seconds))
     samples: list[TelemetrySample] = []
     for i in range(num_samples):
-        samples.append(sample_local_nvml_once(gpu_index=gpu_index))
+        samples.append(sample_local_nvml_once(gpu_index, cpu_cores_used, ram_used_mb))
         if i + 1 < num_samples:
             time.sleep(cfg.sample_interval_seconds)
 

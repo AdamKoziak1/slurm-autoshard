@@ -560,9 +560,10 @@ def build_parser() -> argparse.ArgumentParser:
                        help="With --layout split: run-dir subdir kept on local disk (repeatable, may be nested)")
     p_run.add_argument("--snapshot-every", type=int, help="Seconds between copies of local state to <run>/last")
     p_run.add_argument("--max-retries", type=int)
-    p_run.add_argument("--stall-file", help="Run-dir file the command keeps writing (e.g. metrics.jsonl)")
+    p_run.add_argument("--stall-file",
+                       help="File the command keeps writing (e.g. metrics.jsonl); default: any file of the run")
     p_run.add_argument("--stall-seconds", type=int,
-                       help="Stop and requeue as a failure when --stall-file is unchanged this long (0 = off)")
+                       help="Stop and requeue as a failure after this long without writes (default 14400; 0 = off)")
     p_run.add_argument("--shards", type=int, help="gres/shard count (100 = one whole GPU)")
     p_run.add_argument("--gres", help="Explicit --gres (overrides --shards), e.g. gpu:1")
     p_run.add_argument("--cpus", type=int)

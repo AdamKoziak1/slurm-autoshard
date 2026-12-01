@@ -96,10 +96,11 @@ class RunSpec:
     # A failure after an attempt that ran at least this long and made progress since the previous failure starts
     # the count again, so occasional crashes (node trouble, driver errors) never exhaust a long run. 0 = never.
     retry_reset_seconds: int = 3600
-    # Stall watchdog: when stall_file (relative to the run dir) has not been modified for stall_seconds while the
-    # command runs, the command is stopped and the attempt counts as a failure (snapshot, then requeue).
+    # Stall watchdog: when nothing has been written for stall_seconds while the command runs, the command is stopped
+    # and the attempt counts as a failure (snapshot, then requeue). "Written" means stall_file (relative to where the
+    # command works) changed, or, without a stall_file, any file of the run changed (checked every few minutes).
     stall_file: str | None = None
-    stall_seconds: int = 0  # 0 = off
+    stall_seconds: int = 4 * 3600  # 0 = off
     cleanup_local: bool = False  # delete the local dir after a successful, archived run
     env_files: tuple[str, ...] = ()
     env: tuple[tuple[str, str], ...] = ()
@@ -180,8 +181,6 @@ class RunSpec:
                 raise ValueError(f"Invalid environment variable name: {key!r}")
         if self.stall_seconds < 0:
             raise ValueError("stall_seconds must be >= 0")
-        if self.stall_seconds and not self.stall_file:
-            raise ValueError("stall_seconds needs stall_file")
         if self.best is not None:
             src = self.best_source
             if self.layout == "split" and (src is None or src not in self.local_subdirs):

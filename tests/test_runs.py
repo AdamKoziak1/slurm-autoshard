@@ -312,8 +312,17 @@ class TestSupervisor(RunTestBase):
         spec = self.spec(stall_file="scores.jsonl", stall_seconds=3)
         self.assertEqual(self.run_sup(spec, STEPS=4, DELAY=1), 0)
         self.assertEqual(self.state(spec)["status"], "done")
-        with self.assertRaises(ValueError):
-            self.spec(stall_seconds=5).validate()
+
+    def test_stall_watchdog_is_on_by_default_and_watches_every_file(self) -> None:
+        self.assertEqual(RunSpec(name="a", command="true").stall_seconds, 4 * 3600)
+        spec = self.spec(layout="local", local_subdirs=(), stall_seconds=2, term_grace_seconds=2)
+        t0 = time.time()
+        self.assertNotEqual(self.run_sup(spec, STEPS=3, DELAY=30), 0)  # writes step 1, then goes quiet
+        self.assertLess(time.time() - t0, 20)
+        events = [json.loads(l) for l in (spec.run_dir / ".sq" / "events.jsonl").read_text().splitlines()]
+        self.assertEqual([e.get("reason") for e in events if e["event"] == "fail"], ["stall"])
+        busy = self.spec(name="run_b", layout="local", local_subdirs=(), stall_seconds=3)
+        self.assertEqual(self.run_sup(busy, STEPS=4, DELAY=1), 0)  # some file changes every second
 
     def test_existing_real_dir_is_moved_to_local_disk(self) -> None:
         spec = self.spec()

@@ -155,8 +155,9 @@ Inside the job, `sq exec` supervises the command:
 - requeues the job after a failure (up to `max_retries`; the count starts again after an attempt that ran at least
   `retry_reset_seconds` and made progress, so occasional crashes never exhaust a long run) and when it reaches its
   time limit;
-- optionally stops a command that has gone silent: when `stall_file` (e.g. `metrics.jsonl`) has not changed for
-  `stall_seconds`, the command is stopped and the attempt counts as a failure (final snapshot, then requeue);
+- stops a command that has gone silent: after `stall_seconds` (default 4 hours; 0 turns it off) without a write to
+  `stall_file` (e.g. `metrics.jsonl`) or, when none is set, to any file of the run, the command is stopped and the
+  attempt counts as a failure (final snapshot, then requeue);
 - exports `SQ_RUN_NAME`, `SQ_GROUP`, `SQ_RUN_DIR` (where the command works), `SQ_SHARED_DIR` (the run dir),
   `SQ_LOCAL_DIR`, `SQ_ATTEMPT` and a stable `SQ_RUN_ID` (usable as a tracker run id so a resumed run continues the same
   tracker run).

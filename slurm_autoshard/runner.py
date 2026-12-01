@@ -73,6 +73,8 @@ class Supervisor:
         self._best_gen = 0  # bumped on every capture, so a slow archive cannot clear a newer capture's flag
         self._sync: threading.Thread | None = None
         self.usage: UsageTracker | None = None
+        self._stall_scanned = 0.0
+        self._stall_newest: float | None = None
         self._best_offset = 0
         self._best_window: deque[float] = deque(maxlen=spec.best.smooth if spec.best else 1)
 
@@ -597,16 +599,41 @@ class Supervisor:
         self._signal_child(signal.SIGTERM)
 
     # ------------------------------------------------------------------ stall watchdog
+    STALL_SCAN_SECONDS = 300  # how often the whole run is scanned when there is no stall_file
+
+    def _newest_write(self) -> float | None:
+        """Newest modification time of any file of the run (where the command works, plus split-layout subdirs)."""
+        roots = [(self.work_dir, True)]
+        if self.spec.layout == "split":
+            roots += [(self.local_dir / sub, False) for sub in self.spec.local_subdirs]
+        newest = None
+        for root, skip in roots:
+            for full in _walk_files(root, skip_top=skip):
+                try:
+                    m = os.lstat(full).st_mtime
+                except OSError:
+                    continue
+                newest = m if newest is None or m > newest else newest
+        return newest
+
     def stalled_for(self, since: float) -> float | None:
-        """Seconds the stall file has gone unmodified (counted from `since` at the latest), if over the limit."""
+        """Seconds without writes (counted from `since` at the latest), if over the limit."""
         s = self.spec
-        if not s.stall_seconds or not s.stall_file:
+        if not s.stall_seconds:
             return None
         ref = since
-        try:
-            ref = max(ref, (self.work_dir / s.stall_file).stat().st_mtime)
-        except OSError:
-            pass
+        if s.stall_file:
+            try:
+                ref = max(ref, (self.work_dir / s.stall_file).stat().st_mtime)
+            except OSError:
+                pass
+        else:
+            now = _now()
+            if now - self._stall_scanned >= min(self.STALL_SCAN_SECONDS, s.stall_seconds / 4):
+                self._stall_scanned = now
+                self._stall_newest = self._newest_write() or self._stall_newest
+            if self._stall_newest is not None:
+                ref = max(ref, self._stall_newest)
         idle = _now() - ref
         return idle if idle > s.stall_seconds else None
 
